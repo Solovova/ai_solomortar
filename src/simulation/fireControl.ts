@@ -21,6 +21,7 @@ import {
   WeatherState,
 } from './types';
 import {
+  computeActualOthAzimuthMils,
   computeTopographicData,
   goniometerToWorldAzimuth,
   milsToRad,
@@ -33,8 +34,51 @@ import {
 
 export const DEFAULT_ORIENTATION: OrientationSettings = {
   mainDirectionMils: 0, // 00-00 (Північ)
-  aimPointAngleMils: 3000, // 30-00 (класичний кут на ОТН)
+  aimPointAngleMils: 3000, // 30-00 (нульова лінія прицілювання МПМ-44М — прямо по курсу ствола)
 };
+
+/**
+ * Updates orientation and mortar settings when ONLY Кутомір на ОТН (aimPointAngleMils) changes.
+ * Because the physical aiming point (ОТН) on the terrain stays anchored at its actual azimuth
+ * and the current deflection from ОН is preserved, changing Кутомір на ОТН rotates BOTH:
+ * - the sight objective relative to the barrel (goniometerMils), AND
+ * - the mortar barrel relative to the terrain (azimuthMils).
+ */
+export function applyAimPointGoniometerChange(
+  prevOrientation: OrientationSettings,
+  prevSettings: MortarSettings,
+  nextAimPointAngleMils: number
+): { nextOrientation: OrientationSettings; nextSettings: MortarSettings } {
+  const normalizedAimPoint = normalizeMils(nextAimPointAngleMils);
+  const actualOthMils = computeActualOthAzimuthMils(
+    prevOrientation.mainDirectionMils,
+    prevOrientation.aimPointAngleMils
+  );
+  const currentDeflection = signedMilsDelta(
+    prevSettings.azimuthMils,
+    prevOrientation.mainDirectionMils
+  );
+
+  const nextMainDirectionMils = normalizeMils(actualOthMils + normalizedAimPoint - 3000);
+  const nextGoniometerMils = normalizeMils(normalizedAimPoint + currentDeflection);
+  const nextAzimuthMils = goniometerToWorldAzimuth(
+    nextGoniometerMils,
+    nextMainDirectionMils,
+    normalizedAimPoint
+  );
+
+  return {
+    nextOrientation: {
+      mainDirectionMils: nextMainDirectionMils,
+      aimPointAngleMils: normalizedAimPoint,
+    },
+    nextSettings: {
+      ...prevSettings,
+      goniometerMils: nextGoniometerMils,
+      azimuthMils: nextAzimuthMils,
+    },
+  };
+}
 
 const firingTableCache = new Map<ChargeIndex, FiringTableRow[]>();
 

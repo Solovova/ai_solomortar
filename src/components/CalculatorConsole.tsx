@@ -32,6 +32,7 @@ import {
   WeatherState,
 } from '../simulation/types';
 import {
+  computeActualOthAzimuthMils,
   formatDeflectionMils,
   formatMils,
   formatSightElev,
@@ -53,6 +54,7 @@ interface CalculatorConsoleProps {
   onSettingsChange: (next: MortarSettings) => void;
   orientation: OrientationSettings;
   onOrientationChange: (next: OrientationSettings) => void;
+  onAimPointAngleChange: (nextAimPointAngleMils: number) => void;
   weather: WeatherState;
   onWeatherChange: (next: WeatherState) => void;
   activeTarget: TargetInfo;
@@ -66,6 +68,10 @@ interface CalculatorConsoleProps {
   onCameraPresetChange: (preset: CameraPreset) => void;
   trajectoryPreview: boolean;
   onToggleTrajectoryPreview: (val: boolean) => void;
+  showAzimuthGrid: boolean;
+  onToggleAzimuthGrid: (val: boolean) => void;
+  showOthDirection: boolean;
+  onToggleOthDirection: (val: boolean) => void;
 }
 
 export const CalculatorConsole: React.FC<CalculatorConsoleProps> = ({
@@ -74,6 +80,7 @@ export const CalculatorConsole: React.FC<CalculatorConsoleProps> = ({
   onSettingsChange,
   orientation,
   onOrientationChange,
+  onAimPointAngleChange,
   weather,
   onWeatherChange,
   activeTarget,
@@ -87,6 +94,10 @@ export const CalculatorConsole: React.FC<CalculatorConsoleProps> = ({
   onCameraPresetChange,
   trajectoryPreview,
   onToggleTrajectoryPreview,
+  showAzimuthGrid,
+  onToggleAzimuthGrid,
+  showOthDirection,
+  onToggleOthDirection,
 }) => {
   const [collapsed, setCollapsed] = useState(false);
   const [activeTab, setActiveTab] = useState<ConsoleTab>('aim');
@@ -138,6 +149,10 @@ export const CalculatorConsole: React.FC<CalculatorConsoleProps> = ({
     settings.azimuthMils,
     orientation.mainDirectionMils
   );
+  const actualOthAzimuthMils = computeActualOthAzimuthMils(
+    orientation.mainDirectionMils,
+    orientation.aimPointAngleMils
+  );
 
   const updateElevation = (nextMils: number) => {
     const clamped = Math.max(
@@ -168,10 +183,7 @@ export const CalculatorConsole: React.FC<CalculatorConsoleProps> = ({
   };
 
   const updateAimPointAngle = (nextMils: number) => {
-    onOrientationChange({
-      ...orientation,
-      aimPointAngleMils: normalizeMils(nextMils),
-    });
+    onAimPointAngleChange(normalizeMils(nextMils));
   };
 
   const commitMainDirInput = () => {
@@ -557,7 +569,7 @@ export const CalculatorConsole: React.FC<CalculatorConsoleProps> = ({
 
                   <div className="flex items-center gap-1.5">
                     <label htmlFor="calc-oth" className="text-[#a1aba2] whitespace-nowrap">
-                      Кут на ОТН:
+                      Кутомір на ОТН:
                     </label>
                     <input
                       id="calc-oth"
@@ -572,7 +584,7 @@ export const CalculatorConsole: React.FC<CalculatorConsoleProps> = ({
                       type="button"
                       onClick={() => updateAimPointAngle(3000)}
                       className="px-2 py-1 rounded bg-[#212825] hover:bg-[#2a332e] text-[11px] text-[#eef2ee] border border-white/10"
-                      title="Скинути кут на ОТН на 30-00"
+                      title="Скинути кутомір на ОТН на 30-00"
                     >
                       30-00
                     </button>
@@ -637,7 +649,7 @@ export const CalculatorConsole: React.FC<CalculatorConsoleProps> = ({
                   <div className="flex flex-wrap items-center justify-between gap-3 p-2.5 rounded bg-[#212825] border border-[#d99b26]/30">
                     <div>
                       <div className="text-[#a1aba2]">
-                        Розрахункові установки (Кутомір = ОТН {formatMils(orientation.aimPointAngleMils)} + Доворот)
+                        Розрахункові установки (Кутомір = Кутомір на ОТН {formatMils(orientation.aimPointAngleMils)} + Доворот)
                       </div>
                       <div className="font-mono-tabular text-sm font-bold text-[#eef2ee] mt-0.5">
                         {CHARGES[optimalBreakdown.recommendedCharge].shortName} · Приціл{' '}
@@ -671,7 +683,7 @@ export const CalculatorConsole: React.FC<CalculatorConsoleProps> = ({
                   <div className="p-2.5 rounded bg-[#151917] border border-white/10 space-y-2">
                     <div className="text-[#eef2ee] font-medium">
                       Контрольна перевірка обчислювача (для поточного{' '}
-                      {CHARGES[settings.charge].shortName}, ОН {formatMils(orientation.mainDirectionMils)}, ОТН{' '}
+                      {CHARGES[settings.charge].shortName}, ОН {formatMils(orientation.mainDirectionMils)}, кутомір на ОТН{' '}
                       {formatMils(orientation.aimPointAngleMils)}):
                     </div>
                     <div className="flex flex-wrap items-end gap-2">
@@ -874,18 +886,19 @@ export const CalculatorConsole: React.FC<CalculatorConsoleProps> = ({
               <div className="space-y-3 text-xs">
                 {/* Firing Position Orientation Settings (ОН & ОТН) */}
                 <div className="p-2.5 rounded bg-[#151917] border border-white/10 space-y-2">
-                  <div className="flex items-center justify-between text-[#a1aba2]">
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-[#a1aba2]">
                     <span className="font-medium text-[#eef2ee]">
-                      Орієнтування позиції: Основний Напрямок (ОН) та кут на ОТН
+                      Орієнтування позиції: Основний Напрямок (ОН) та Кутомір на ОТН
                     </span>
-                    <span className="font-mono-tabular text-[11px] text-[#d99b26]">
-                      α = ОН + (Кутомір − ОТН)
+                    <span className="font-mono-tabular text-[11px] text-[#38e2c4]">
+                      Фактичний напрямок на ОТН: {formatMils(actualOthAzimuthMils)} тис (
+                      {milsToDeg(actualOthAzimuthMils).toFixed(0)}°)
                     </span>
                   </div>
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                     <div>
                       <div className="flex items-center justify-between text-[11px] text-[#a1aba2] mb-1">
-                        <label htmlFor="ori-oh-slider">Основний Напрямок (ОН)</label>
+                        <label htmlFor="ori-oh-slider">Основний Напрямок (ОН, дир. кут)</label>
                         <span className="font-mono-tabular text-[#eef2ee] font-semibold">
                           {formatMils(orientation.mainDirectionMils)} тис (
                           {milsToDeg(orientation.mainDirectionMils).toFixed(0)}°)
@@ -940,11 +953,10 @@ export const CalculatorConsole: React.FC<CalculatorConsoleProps> = ({
                     <div>
                       <div className="flex items-center justify-between text-[11px] text-[#a1aba2] mb-1">
                         <label htmlFor="ori-oth-slider">
-                          Кут на Основну Точку Наведення (ОТН)
+                          Кутомір на ОТН (відмітка по прицілу МПМ)
                         </label>
                         <span className="font-mono-tabular text-[#eef2ee] font-semibold">
-                          {formatMils(orientation.aimPointAngleMils)} тис (
-                          {milsToDeg(orientation.aimPointAngleMils).toFixed(0)}°)
+                          {formatMils(orientation.aimPointAngleMils)} тис
                         </span>
                       </div>
                       <input
@@ -957,13 +969,20 @@ export const CalculatorConsole: React.FC<CalculatorConsoleProps> = ({
                         onChange={(e) => updateAimPointAngle(Number(e.target.value))}
                         className="w-full tactical-range mb-1.5"
                       />
-                      <div className="flex items-center gap-1">
+                      <div className="flex flex-wrap items-center gap-1">
                         <button
                           type="button"
                           onClick={() => updateAimPointAngle(3000)}
                           className="px-2 py-0.5 rounded bg-[#212825] hover:bg-[#2a332e] text-[11px] border border-white/10 text-[#eef2ee]"
                         >
-                          30-00 (Віхи)
+                          30-00 (Прямо)
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => updateAimPointAngle(0)}
+                          className="px-2 py-0.5 rounded bg-[#212825] hover:bg-[#2a332e] text-[11px] border border-white/10 text-[#eef2ee]"
+                        >
+                          00-00 (Назад)
                         </button>
                         <button
                           type="button"
@@ -1137,6 +1156,36 @@ export const CalculatorConsole: React.FC<CalculatorConsoleProps> = ({
                 </div>
               </div>
             )}
+          </div>
+
+          {/* Persistent Terrain Visualization Options Bar (Items 9 & 10) */}
+          <div className="flex flex-wrap items-center justify-between gap-3 px-3.5 py-2 bg-[#151917] border-t border-white/10 text-[11px]">
+            <div className="flex flex-wrap items-center gap-4">
+              <label className="flex items-center gap-1.5 cursor-pointer text-[#eef2ee] select-none">
+                <input
+                  type="checkbox"
+                  checked={showAzimuthGrid}
+                  onChange={(e) => onToggleAzimuthGrid(e.target.checked)}
+                  className="accent-[#62d47c]"
+                />
+                <span>Сітка дир. кутів (5°)</span>
+              </label>
+              <label className="flex items-center gap-1.5 cursor-pointer text-[#eef2ee] select-none">
+                <input
+                  type="checkbox"
+                  checked={showOthDirection}
+                  onChange={(e) => onToggleOthDirection(e.target.checked)}
+                  className="accent-[#38e2c4]"
+                />
+                <span>
+                  Фактичний напрямок на ОТН ({formatMils(actualOthAzimuthMils)} ·{' '}
+                  {milsToDeg(actualOthAzimuthMils).toFixed(0)}°)
+                </span>
+              </label>
+            </div>
+            <span className="font-mono-tabular text-[#a1aba2]">
+              Ствол α {formatMils(settings.azimuthMils)} ({milsToDeg(settings.azimuthMils).toFixed(0)}°)
+            </span>
           </div>
         </div>
       )}

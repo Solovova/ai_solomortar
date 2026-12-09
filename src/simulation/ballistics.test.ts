@@ -10,6 +10,7 @@ import {
 import {
   TRAINING_TARGETS,
   WEATHER_PRESETS,
+  applyAimPointGoniometerChange,
   applyFireCorrection,
   computeMeteoBreakdown,
   getFiringTableForCharge,
@@ -17,6 +18,8 @@ import {
   solveElevationForRange,
 } from './fireControl';
 import {
+  computeActualOthAzimuthMils,
+  computeObjectiveWorldAzimuthMils,
   computeTopographicData,
   degToMils,
   degToSightElev,
@@ -88,6 +91,50 @@ test('ОН (Main Direction) and ОТН (Aiming Point Angle) map accurately to fi
   const gonWrap = worldAzimuthToGoniometer(120, 5900, 100);
   assert.equal(gonWrap, 320); // 01-00 + 02-20 = 03-20
   assert.equal(goniometerToWorldAzimuth(gonWrap, 5900, 100), 120);
+});
+
+test('MPM-44M sight goniometer aligns objective with actual ОТН and rotates both objective & barrel when Кутомір на ОТН changes', () => {
+  // With ОН = 00-00 (North):
+  // 30-00 -> forward (00-00), 00-00 -> backward (30-00), 15-00 -> right (15-00), 45-00 -> left (45-00)
+  assert.equal(computeActualOthAzimuthMils(0, 3000), 0);
+  assert.equal(computeActualOthAzimuthMils(0, 0), 3000);
+  assert.equal(computeActualOthAzimuthMils(0, 1500), 1500);
+  assert.equal(computeActualOthAzimuthMils(0, 4500), 4500);
+
+  // Custom ОН = 05-00 (500), Кутомір на ОТН = 42-00 (4200) -> actual ОТН = 500 - 4200 + 3000 = 53-00 (5300)
+  assert.equal(computeActualOthAzimuthMils(500, 4200), 5300);
+
+  // When barrel is aimed at any target azimuth using worldAzimuthToGoniometer, sight objective looks at actual ОТН
+  const gon = worldAzimuthToGoniometer(850, 500, 4200);
+  assert.equal(computeObjectiveWorldAzimuthMils(850, gon), 5300);
+
+  // Changing ONLY Кутомір на ОТН (30-00 -> 45-00) rotates BOTH goniometerMils (objective vs barrel)
+  // AND azimuthMils (barrel vs terrain), while keeping actual ОТН direction anchored on terrain
+  const prevOri = { mainDirectionMils: 0, aimPointAngleMils: 3000 };
+  const prevSettings = {
+    charge: 2 as const,
+    elevationMils: 700,
+    goniometerMils: 3245,
+    azimuthMils: 245,
+  };
+  const { nextOrientation, nextSettings } = applyAimPointGoniometerChange(
+    prevOri,
+    prevSettings,
+    4500
+  );
+  assert.notEqual(nextSettings.goniometerMils, prevSettings.goniometerMils);
+  assert.notEqual(nextSettings.azimuthMils, prevSettings.azimuthMils);
+  assert.equal(nextSettings.goniometerMils, 4745);
+  assert.equal(nextSettings.azimuthMils, 1745);
+  assert.equal(nextOrientation.mainDirectionMils, 1500);
+  assert.equal(
+    computeActualOthAzimuthMils(nextOrientation.mainDirectionMils, nextOrientation.aimPointAngleMils),
+    computeActualOthAzimuthMils(prevOri.mainDirectionMils, prevOri.aimPointAngleMils)
+  );
+  assert.equal(
+    computeObjectiveWorldAzimuthMils(nextSettings.azimuthMils, nextSettings.goniometerMils),
+    computeActualOthAzimuthMils(nextOrientation.mainDirectionMils, nextOrientation.aimPointAngleMils)
+  );
 });
 
 test('RK4 trajectory responds physically to wind, temperature, pressure, and inverted 1000=45°/900=51° sight angle', () => {

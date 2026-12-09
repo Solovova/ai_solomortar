@@ -347,22 +347,23 @@ export function create120mmMortarRig(metalBump: THREE.CanvasTexture): MortarRig 
     elevationRad: number,
     azimuthRad: number,
     recoilMeters: number,
-    goniometerRad = 0
+    goniometerRad = Math.PI
   ) => {
     turntable.rotation.y = -azimuthRad;
     barrelPivot.rotation.x = -(Math.PI / 2 - elevationRad);
     barrelRecoilGroup.position.y = -recoilMeters;
     // Keep sight housing upright vertically relative to world horizon
     sightHousing.rotation.x = Math.PI / 2 - elevationRad;
-    // Rotate panoramic objective head counter-clockwise by goniometer relative to barrel (-Z = 00-00)
-    sightPanoramaHead.rotation.y = goniometerRad;
+    // MPM-44M goniometer: 30-00 (PI rad) is zero line of sight (forward -Z),
+    // 00-00 points rear (+Z), increasing CCW from rear (15-00 = right +X, 45-00 = left -X).
+    sightPanoramaHead.rotation.y = goniometerRad + Math.PI;
     // Subtle bipod pitch follow to stay aligned with collar height
     const pitchDelta = (elevationRad - THREE.MathUtils.degToRad(60)) * 0.22;
     bipodGroup.position.z = pitchDelta * 0.35;
   };
 
-  // Initialize default pose (60° elevation, North)
-  updatePose(THREE.MathUtils.degToRad(60), 0, 0, 0);
+  // Initialize default pose (60° elevation, North, 30-00 forward goniometer)
+  updatePose(THREE.MathUtils.degToRad(60), 0, 0, Math.PI);
 
   return {
     root,

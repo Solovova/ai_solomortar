@@ -9,12 +9,19 @@ import { groundHeightAt } from '../simulation/terrain';
 import {
   CameraPreset,
   MortarSettings,
+  OrientationSettings,
   TargetInfo,
   TrajectoryResult,
   Vec3,
   WeatherState,
 } from '../simulation/types';
-import { milsToRad, sightElevToRad } from '../simulation/units';
+import {
+  computeActualOthAzimuthMils,
+  formatMils,
+  milsToDeg,
+  milsToRad,
+  sightElevToRad,
+} from '../simulation/units';
 import { mortarAudio } from './audio';
 import { create120mmMortarRig, MortarRig } from './mortarModel';
 import {
@@ -96,6 +103,14 @@ export class MortarSceneManager {
   private heatMeshes: THREE.Mesh[] = [];
   private cratersGroup: THREE.Group;
   private impactRing: THREE.Mesh;
+  private azimuthGridGroup: THREE.Group;
+  private othDirectionGroup: THREE.Group;
+  private showAzimuthGrid = false;
+  private showOthDirection = false;
+  private currentOrientation: OrientationSettings = {
+    mainDirectionMils: 0,
+    aimPointAngleMils: 3000,
+  };
 
   // Pooled particle ring buffer (InstancedMesh)
   private particleMesh: THREE.InstancedMesh;
@@ -300,6 +315,16 @@ export class MortarSceneManager {
     this.impactRing.rotation.x = -Math.PI / 2;
     this.impactRing.visible = false;
     this.scene.add(this.impactRing);
+
+    // 5-degree directional angle grid on terrain (Item 9) & actual ОТН ray (Item 10)
+    this.azimuthGridGroup = this.buildAzimuthGridGroup();
+    this.azimuthGridGroup.visible = this.showAzimuthGrid;
+    this.scene.add(this.azimuthGridGroup);
+
+    this.othDirectionGroup = new THREE.Group();
+    this.othDirectionGroup.visible = this.showOthDirection;
+    this.scene.add(this.othDirectionGroup);
+    this.rebuildOthDirectionGroup();
 
     // Pooled particle ring buffer (180 particles)
     const pGeo = new THREE.IcosahedronGeometry(1, 1);
@@ -512,6 +537,291 @@ export class MortarSceneManager {
     this.timeScale = scale;
   }
 
+  public setShowAzimuthGrid(enabled: boolean): void {
+    this.showAzimuthGrid = enabled;
+    this.azimuthGridGroup.visible = enabled;
+    this.requestRender();
+  }
+
+  public setShowOthDirection(enabled: boolean): void {
+    this.showOthDirection = enabled;
+    this.othDirectionGroup.visible = enabled;
+    this.requestRender();
+  }
+
+  public setOrientation(orientation: OrientationSettings): void {
+    if (
+      this.currentOrientation.mainDirectionMils === orientation.mainDirectionMils &&
+      this.currentOrientation.aimPointAngleMils === orientation.aimPointAngleMils
+    ) {
+      return;
+    }
+    this.currentOrientation = { ...orientation };
+    this.rebuildOthDirectionGroup();
+    this.requestRender();
+  }
+
+  private overlayHeightAt(x: number, z: number): number {
+    const r = Math.hypot(x, z);
+    const gY = groundHeightAt(x, z);
+    const baseY = groundHeightAt(0, 0);
+    if (r >= 2.75 && r <= 5.5) {
+      const ang = Math.atan2(x, z); // 0 = South (+Z) pit entrance
+      if (Math.abs(ang) > 0.56) {
+        // Smoothly match bermProfile (peak ~0.64m at r=3.65m, tapering to 0 at 2.75m and 5.5m)
+        let bermLift = 0;
+        if (r < 3.65) {
+          const t = (r - 2.75) / (3.65 - 2.75);
+          bermLift = 0.66 * Math.sin((t * Math.PI) / 2);
+        } else {
+          const t = (r - 3.65) / (5.5 - 3.65);
+          bermLift = 0.66 * Math.cos((t * Math.PI) / 2);
+        }
+        return Math.max(gY, baseY + bermLift) + 0.14;
+      }
+    }
+    return gY + 0.15;
+  }
+
+  private createLabelSprite(
+    text: string,
+    borderColor: string,
+    textColor: string,
+    scaleW: number,
+    scaleH: number
+  ): THREE.Sprite {
+    const canvas = document.createElement('canvas');
+    canvas.width = 256;
+    canvas.height = 68;
+    const ctx = canvas.getContext('2d')!;
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+    ctx.fillStyle = 'rgba(17, 20, 19, 0.88)';
+    ctx.fillRect(4, 4, canvas.width - 8, canvas.height - 8);
+    ctx.strokeStyle = borderColor;
+    ctx.lineWidth = 3;
+    ctx.strokeRect(4, 4, canvas.width - 8, canvas.height - 8);
+
+    ctx.fillStyle = textColor;
+    ctx.font = 'bold 28px monospace';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(text, canvas.width / 2, canvas.height / 2 + 1);
+
+    const tex = new THREE.CanvasTexture(canvas);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    tex.minFilter = THREE.LinearFilter;
+    const mat = new THREE.SpriteMaterial({
+      map: tex,
+      transparent: true,
+      depthWrite: false,
+    });
+    const sprite = new THREE.Sprite(mat);
+    sprite.scale.set(scaleW, scaleH, 1);
+    return sprite;
+  }
+
+  private buildAzimuthGridGroup(): THREE.Group {
+    const group = new THREE.Group();
+    group.name = 'AzimuthGrid5Deg';
+
+    const finePositions: number[] = [];
+    const majorPositions: number[] = [];
+    const cardinalPositions: number[] = [];
+    const northPositions: number[] = [];
+
+    const radii = [0.8, 1.8, 2.75, 3.15, 3.65, 4.35, 5.5, 8, 12, 16, 24, 38, 60, 95, 145];
+
+    for (let deg = 0; deg < 360; deg += 5) {
+      const rad = THREE.MathUtils.degToRad(deg);
+      const dx = Math.sin(rad);
+      const dz = -Math.cos(rad);
+
+      const bucket =
+        deg === 0
+          ? northPositions
+          : deg % 90 === 0
+          ? cardinalPositions
+          : deg % 15 === 0
+          ? majorPositions
+          : finePositions;
+
+      for (let i = 0; i < radii.length - 1; i++) {
+        const r0 = radii[i];
+        const r1 = radii[i + 1];
+        const x0 = dx * r0;
+        const z0 = dz * r0;
+        const x1 = dx * r1;
+        const z1 = dz * r1;
+        bucket.push(x0, this.overlayHeightAt(x0, z0), z0);
+        bucket.push(x1, this.overlayHeightAt(x1, z1), z1);
+      }
+    }
+
+    // Concentric rings at tactical intervals (2.1m pit ring, 8m, 16m, 38m, 95m, 145m)
+    const ringRadii = [2.1, 8, 16, 38, 95, 145];
+    for (const r of ringRadii) {
+      const targetBucket = r === 16 || r === 38 ? majorPositions : finePositions;
+      for (let deg = 0; deg < 360; deg += 5) {
+        const a0 = THREE.MathUtils.degToRad(deg);
+        const a1 = THREE.MathUtils.degToRad(deg + 5);
+        const x0 = Math.sin(a0) * r;
+        const z0 = -Math.cos(a0) * r;
+        const x1 = Math.sin(a1) * r;
+        const z1 = -Math.cos(a1) * r;
+        targetBucket.push(x0, this.overlayHeightAt(x0, z0), z0);
+        targetBucket.push(x1, this.overlayHeightAt(x1, z1), z1);
+      }
+    }
+
+    const addSegments = (coords: number[], color: number, opacity: number) => {
+      if (coords.length === 0) return;
+      const geo = new THREE.BufferGeometry();
+      geo.setAttribute('position', new THREE.Float32BufferAttribute(coords, 3));
+      const mat = new THREE.LineBasicMaterial({
+        color,
+        transparent: true,
+        opacity,
+        depthWrite: false,
+      });
+      group.add(new THREE.LineSegments(geo, mat));
+    };
+
+    addSegments(finePositions, 0x9eb8a6, 0.34);
+    addSegments(majorPositions, 0xd8e6dc, 0.56);
+    addSegments(cardinalPositions, 0xd99b26, 0.84);
+    addSegments(northPositions, 0x62d47c, 0.95);
+
+    // Single crisp ring of degree markers every 30° at r = 13 m (no duplicate stacking)
+    const cardinalTag: Record<number, string> = {
+      0: '0° Пн',
+      90: '90° Сх',
+      180: '180° Пд',
+      270: '270° Зх',
+    };
+    for (let deg = 0; deg < 360; deg += 30) {
+      const rad = THREE.MathUtils.degToRad(deg);
+      const dx = Math.sin(rad);
+      const dz = -Math.cos(rad);
+      const label = cardinalTag[deg] ?? `${deg}°`;
+      const isNorth = deg === 0;
+      const isCard = deg % 90 === 0;
+      const border = isNorth ? '#62d47c' : isCard ? '#d99b26' : '#6c7c71';
+      const txtCol = isNorth ? '#7ff098' : isCard ? '#f2ba49' : '#e4ebe5';
+
+      const sprite = this.createLabelSprite(label, border, txtCol, 2.3, 0.62);
+      sprite.position.set(
+        dx * 13,
+        this.overlayHeightAt(dx * 13, dz * 13) + 0.58,
+        dz * 13
+      );
+      group.add(sprite);
+    }
+
+    return group;
+  }
+
+  private rebuildOthDirectionGroup(): void {
+    while (this.othDirectionGroup.children.length > 0) {
+      const obj = this.othDirectionGroup.children[0];
+      if (obj instanceof THREE.Mesh || obj instanceof THREE.Line) {
+        obj.geometry?.dispose();
+        if (Array.isArray(obj.material)) {
+          obj.material.forEach((m) => m.dispose());
+        } else {
+          obj.material?.dispose();
+        }
+      } else if (obj instanceof THREE.Sprite) {
+        obj.material.map?.dispose();
+        obj.material.dispose();
+      }
+      this.othDirectionGroup.remove(obj);
+    }
+
+    const othAzMils = computeActualOthAzimuthMils(
+      this.currentOrientation.mainDirectionMils,
+      this.currentOrientation.aimPointAngleMils
+    );
+    const othAzRad = milsToRad(othAzMils);
+    const dx = Math.sin(othAzRad);
+    const dz = -Math.cos(othAzRad);
+
+    // Terrain-hugging ray from mortar center to 145m
+    const linePts: THREE.Vector3[] = [];
+    const stepRadii = [0, 0.9, 1.8, 2.75, 3.15, 3.65, 4.35, 5.5, 8, 12, 16, 22, 32, 50, 75, 110, 145];
+    for (const r of stepRadii) {
+      const x = dx * r;
+      const z = dz * r;
+      linePts.push(new THREE.Vector3(x, this.overlayHeightAt(x, z) + 0.08, z));
+    }
+    const lineGeo = new THREE.BufferGeometry().setFromPoints(linePts);
+    const lineMat = new THREE.LineBasicMaterial({
+      color: 0x38e2c4,
+      transparent: true,
+      opacity: 0.98,
+      depthWrite: false,
+    });
+    this.othDirectionGroup.add(new THREE.Line(lineGeo, lineMat));
+
+    // Sleek flat directional chevron on the ground at r = 8.5 m
+    const arrowDist = 8.5;
+    const arrowX = dx * arrowDist;
+    const arrowZ = dz * arrowDist;
+    const arrowY = this.overlayHeightAt(arrowX, arrowZ) + 0.14;
+    const chevronShape = new THREE.Shape();
+    chevronShape.moveTo(0, 0.65);
+    chevronShape.lineTo(0.42, -0.35);
+    chevronShape.lineTo(0, -0.12);
+    chevronShape.lineTo(-0.42, -0.35);
+    chevronShape.closePath();
+    const chevronGeo = new THREE.ShapeGeometry(chevronShape);
+    chevronGeo.rotateX(-Math.PI / 2);
+    const arrowMesh = new THREE.Mesh(
+      chevronGeo,
+      new THREE.MeshBasicMaterial({
+        color: 0x38e2c4,
+        side: THREE.DoubleSide,
+        transparent: true,
+        opacity: 0.92,
+        depthWrite: false,
+      })
+    );
+    arrowMesh.position.set(arrowX, arrowY, arrowZ);
+    arrowMesh.rotation.y = -othAzRad;
+    this.othDirectionGroup.add(arrowMesh);
+
+    // Tall aiming beacon stake along actual ОТН line at r = 21 m (clear of r=13m grid labels)
+    const stakeDist = 21;
+    const stakeX = dx * stakeDist;
+    const stakeZ = dz * stakeDist;
+    const stakeGroundY = groundHeightAt(stakeX, stakeZ);
+    const stakeMesh = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.055, 0.055, 2.4, 10),
+      new THREE.MeshBasicMaterial({ color: 0x38e2c4 })
+    );
+    stakeMesh.position.set(stakeX, stakeGroundY + 1.2, stakeZ);
+    this.othDirectionGroup.add(stakeMesh);
+
+    const ringMesh = new THREE.Mesh(
+      new THREE.RingGeometry(0.45, 0.72, 24),
+      new THREE.MeshBasicMaterial({
+        color: 0x38e2c4,
+        side: THREE.DoubleSide,
+        transparent: true,
+        opacity: 0.85,
+        depthWrite: false,
+      })
+    );
+    ringMesh.rotation.x = -Math.PI / 2;
+    ringMesh.position.set(stakeX, stakeGroundY + 0.2, stakeZ);
+    this.othDirectionGroup.add(ringMesh);
+
+    const labelText = `ОТН ${formatMils(othAzMils)} (${Math.round(milsToDeg(othAzMils))}°)`;
+    const othSprite = this.createLabelSprite(labelText, '#38e2c4', '#9afae8', 4.2, 1.05);
+    othSprite.position.set(stakeX, stakeGroundY + 3.0, stakeZ);
+    this.othDirectionGroup.add(othSprite);
+  }
+
   public setCameraPreset(preset: CameraPreset, activeTarget?: TargetInfo): void {
     this.cameraPreset = preset;
     const baseY = groundHeightAt(0, 0);
@@ -523,10 +833,10 @@ export class MortarSceneManager {
       this.mortarRig.root.updateMatrixWorld(true);
       this.mortarRig.sightPanoramaHead.getWorldPosition(_vec3A);
       const az = this.targetMortarAzRad;
-      // Frame the panoramic sight head close-up from behind-left of the gunner side
-      const camOffsetX = -Math.sin(az) * 0.42 - Math.cos(az) * 0.36;
-      const camOffsetZ = Math.cos(az) * 0.42 - Math.sin(az) * 0.36;
-      this.cameraGoalPos.set(_vec3A.x + camOffsetX, _vec3A.y + 0.16, _vec3A.z + camOffsetZ);
+      // Frame sight panorama head cleanly from left-rear of barrel (lx = -0.58, lz = +0.34)
+      const camOffsetX = -0.58 * Math.cos(az) - 0.34 * Math.sin(az);
+      const camOffsetZ = -0.58 * Math.sin(az) + 0.34 * Math.cos(az);
+      this.cameraGoalPos.set(_vec3A.x + camOffsetX, _vec3A.y + 0.22, _vec3A.z + camOffsetZ);
       this.cameraGoalTarget.set(_vec3A.x, _vec3A.y - 0.02, _vec3A.z);
       this.cameraTransitioning = true;
     } else if (preset === 'target_area' && activeTarget) {

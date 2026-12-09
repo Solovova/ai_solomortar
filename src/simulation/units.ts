@@ -70,6 +70,30 @@ export function signedMilsDelta(targetMils: number, baseMils: number): number {
 }
 
 /**
+ * Computes the actual world directional angle (azimuth) to the Aiming Point (ОТН) on the terrain
+ * under the MPM-44M goniometer convention (30-00 = forward along barrel, 00-00 = backward, CCW from rear).
+ * Formula: α_ОТН = ОН - Кутомір_на_ОТН + 3000 (mod 6000)
+ */
+export function computeActualOthAzimuthMils(
+  mainDirectionMils: number,
+  aimPointAngleMils: number
+): number {
+  return normalizeMils(mainDirectionMils - aimPointAngleMils + 3000);
+}
+
+/**
+ * Computes the actual world directional angle (azimuth) where the MPM-44M sight objective points
+ * given the barrel's world azimuth and the current goniometer setting.
+ * Formula: α_об'єктива = α_ствола - Кутомір + 3000 (mod 6000)
+ */
+export function computeObjectiveWorldAzimuthMils(
+  barrelAzimuthMils: number,
+  goniometerMils: number
+): number {
+  return normalizeMils(barrelAzimuthMils - goniometerMils + 3000);
+}
+
+/**
  * Converts mortar goniometer setting (Кутомір по ОТН) + ОН + ОТН into world firing azimuth.
  * Formula: α_стрільби = ОН + (Кутомір - ОТН) mod 6000
  */

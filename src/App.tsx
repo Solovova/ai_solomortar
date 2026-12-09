@@ -10,6 +10,7 @@ import {
   DEFAULT_ORIENTATION,
   TRAINING_TARGETS,
   WEATHER_PRESETS,
+  applyAimPointGoniometerChange,
   measureImpactObservation,
 } from './simulation/fireControl';
 import {
@@ -65,6 +66,8 @@ export default function App() {
   const [timeScale, setTimeScale] = useState(2);
   const [cameraPreset, setCameraPreset] = useState<CameraPreset>('firing_pos');
   const [trajectoryPreview, setTrajectoryPreview] = useState(false);
+  const [showAzimuthGrid, setShowAzimuthGrid] = useState(false);
+  const [showOthDirection, setShowOthDirection] = useState(false);
 
   const [droneVisible, setDroneVisible] = useState(true);
   const [droneVisionMode, setDroneVisionMode] = useState<DroneVisionMode>('eo');
@@ -148,6 +151,7 @@ export default function App() {
     });
 
     sceneRef.current = manager;
+    manager.setOrientation(orientation);
     manager.setMortarSettings(settings, weather);
     manager.setTimeScale(timeScale);
     if (droneViewportRef.current) {
@@ -193,6 +197,7 @@ export default function App() {
     (nextOrientation: OrientationSettings) => {
       setOrientation(nextOrientation);
       orientationRef.current = nextOrientation;
+      sceneRef.current?.setOrientation(nextOrientation);
       setSettings((prev) => {
         const resolved: MortarSettings = {
           ...prev,
@@ -208,6 +213,23 @@ export default function App() {
     },
     []
   );
+
+  const handleAimPointAngleChange = useCallback((nextAimPointAngleMils: number) => {
+    const prevOri = orientationRef.current;
+    setSettings((prevSettings) => {
+      const { nextOrientation, nextSettings } = applyAimPointGoniometerChange(
+        prevOri,
+        prevSettings,
+        nextAimPointAngleMils
+      );
+      setOrientation(nextOrientation);
+      orientationRef.current = nextOrientation;
+      sceneRef.current?.setOrientation(nextOrientation);
+      sceneRef.current?.setMortarSettings(nextSettings, weatherRef.current);
+      mortarAudio.playDialClick(0.95 + Math.random() * 0.1);
+      return nextSettings;
+    });
+  }, []);
 
   const handleWeatherChange = useCallback(
     (next: WeatherState) => {
@@ -317,6 +339,7 @@ export default function App() {
           onSettingsChange={handleSettingsChange}
           orientation={orientation}
           onOrientationChange={handleOrientationChange}
+          onAimPointAngleChange={handleAimPointAngleChange}
           weather={weather}
           onWeatherChange={handleWeatherChange}
           activeTarget={activeTarget}
@@ -338,6 +361,16 @@ export default function App() {
           onToggleTrajectoryPreview={(val) => {
             setTrajectoryPreview(val);
             sceneRef.current?.setTrajectoryPreview(val, settings, weather);
+          }}
+          showAzimuthGrid={showAzimuthGrid}
+          onToggleAzimuthGrid={(val) => {
+            setShowAzimuthGrid(val);
+            sceneRef.current?.setShowAzimuthGrid(val);
+          }}
+          showOthDirection={showOthDirection}
+          onToggleOthDirection={(val) => {
+            setShowOthDirection(val);
+            sceneRef.current?.setShowOthDirection(val);
           }}
         />
       )}
