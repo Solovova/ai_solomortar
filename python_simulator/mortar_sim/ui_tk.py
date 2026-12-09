@@ -111,6 +111,17 @@ class CalculatorAppWindow:
             font=("Segoe UI", 13, "bold"),
         ).pack(side=tk.LEFT)
 
+        self.mute_btn = tk.Button(
+            top,
+            text="Звук: Увімк",
+            bg="#212825",
+            fg="#eef2ee",
+            relief=tk.FLAT,
+            padx=8,
+            command=self._toggle_mute,
+        )
+        self.mute_btn.pack(side=tk.RIGHT, padx=4)
+
         tk.Button(
             top,
             text="Таблиці стрільби",
@@ -187,9 +198,21 @@ class CalculatorAppWindow:
         )
         self.fire_btn.pack(side=tk.RIGHT)
 
+        for z in (4, 2, 1):
+            tk.Button(
+                bar,
+                text=f"{z}x",
+                bg="#212825",
+                fg="#eef2ee",
+                relief=tk.FLAT,
+                padx=7,
+                pady=6,
+                command=lambda zv=z: self.scene.set_drone_zoom(zv),
+            ).pack(side=tk.RIGHT, padx=2)
+
         tk.Button(
             bar,
-            text="FLIR Тепло (БПЛА)",
+            text="FLIR (БПЛА)",
             bg="#212825",
             fg="#eef2ee",
             relief=tk.FLAT,
@@ -274,7 +297,7 @@ class CalculatorAppWindow:
                 command=lambda delta=d: self._set_azimuth(self.settings.azimuth_mils + delta),
             ).pack(side=tk.LEFT, padx=2)
 
-        # Camera presets
+        # Camera presets + Trajectory Preview & Speed
         cam_row = ttk.Frame(self.tab_aim)
         cam_row.pack(fill=tk.X, pady=(8, 0))
         ttk.Label(cam_row, text="Камера 3D:", style="Muted.TLabel").pack(side=tk.LEFT, padx=(0, 6))
@@ -293,6 +316,33 @@ class CalculatorAppWindow:
                 padx=8,
                 command=lambda p=cid: self.scene.set_camera_preset(p, self.active_target),
             ).pack(side=tk.LEFT, padx=2)
+
+        opt_row = ttk.Frame(self.tab_aim)
+        opt_row.pack(fill=tk.X, pady=(10, 0))
+        self.traj_var = tk.BooleanVar(value=False)
+        tk.Checkbutton(
+            opt_row,
+            text="Показати 3D траєкторію (підказка)",
+            variable=self.traj_var,
+            bg="#191e1c",
+            fg="#eef2ee",
+            selectcolor="#2a332e",
+            activebackground="#191e1c",
+            activeforeground="#d99b26",
+            command=self._toggle_traj_preview,
+        ).pack(side=tk.LEFT)
+
+        ttk.Label(opt_row, text="Час:", style="Muted.TLabel").pack(side=tk.RIGHT, padx=(8, 4))
+        for spd in (5, 2, 1):
+            tk.Button(
+                opt_row,
+                text=f"{spd}x",
+                bg="#212825",
+                fg="#eef2ee",
+                relief=tk.FLAT,
+                padx=6,
+                command=lambda sv=spd: self._set_time_scale(sv),
+            ).pack(side=tk.RIGHT, padx=2)
 
         self._sync_aim_widgets()
 
@@ -551,10 +601,25 @@ class CalculatorAppWindow:
 
     def _select_weather(self, weather: WeatherState) -> None:
         self.weather = weather
+        self.scene.update_trajectory_preview(self.settings, self.weather)
         self._refresh_calc_tab()
 
     def _toggle_drone_flir(self) -> None:
         self.scene.set_drone_flir(not self.scene.drone_flir)
+
+    def _toggle_mute(self) -> None:
+        self.scene.audio.muted = not self.scene.audio.muted
+        self.mute_btn.configure(
+            text="Звук: Вимк" if self.scene.audio.muted else "Звук: Увімк"
+        )
+
+    def _toggle_traj_preview(self) -> None:
+        self.scene.set_trajectory_preview(
+            bool(self.traj_var.get()), self.settings, self.weather
+        )
+
+    def _set_time_scale(self, scale: float) -> None:
+        self.scene.time_scale = float(scale)
 
     def _on_fire(self) -> None:
         if self.flight_active:

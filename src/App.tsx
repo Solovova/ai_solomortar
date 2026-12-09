@@ -76,17 +76,27 @@ export default function App() {
     document.body.dataset.state = phase;
   }, [phase]);
 
-  // Keyboard shortcuts for Title start (Enter / Space)
+  // Unlock Web Audio cleanly on first gesture & handle Title start (Enter / Space)
   useEffect(() => {
-    if (phase !== 'title') return;
+    const unlockOnce = () => {
+      mortarAudio.unlock();
+    };
+    window.addEventListener('pointerdown', unlockOnce, { passive: true, once: true });
+    if (phase !== 'title') {
+      return () => window.removeEventListener('pointerdown', unlockOnce);
+    }
     const onKeyDown = (e: KeyboardEvent) => {
+      mortarAudio.unlock();
       if (e.key === 'Enter' || e.key === ' ') {
         e.preventDefault();
         setPhase('playing');
       }
     };
     window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
+    return () => {
+      window.removeEventListener('pointerdown', unlockOnce);
+      window.removeEventListener('keydown', onKeyDown);
+    };
   }, [phase]);
 
   // Mount Three.js scene once
@@ -179,6 +189,7 @@ export default function App() {
 
   const handleFire = useCallback(() => {
     if (flightState.active || !sceneRef.current) return;
+    mortarAudio.unlock();
     setFlightState({ active: true, elapsed: 0, total: 10, altM: 0 });
     sceneRef.current.fireShot(settings, weather);
   }, [flightState.active, settings, weather]);

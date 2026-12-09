@@ -12,6 +12,8 @@ import terrainPy from '../../python_simulator/mortar_sim/terrain.py?raw';
 import ballisticsPy from '../../python_simulator/mortar_sim/ballistics.py?raw';
 import fireControlPy from '../../python_simulator/mortar_sim/fire_control.py?raw';
 import scene3dPy from '../../python_simulator/mortar_sim/scene_3d.py?raw';
+import texturesPandaPy from '../../python_simulator/mortar_sim/textures_panda.py?raw';
+import geomPandaPy from '../../python_simulator/mortar_sim/geom_panda.py?raw';
 import uiTkPy from '../../python_simulator/mortar_sim/ui_tk.py?raw';
 import audioPy from '../../python_simulator/mortar_sim/audio.py?raw';
 import testBallisticsPy from '../../python_simulator/tests/test_ballistics.py?raw';
@@ -79,9 +81,21 @@ const PYTHON_FILES: PythonFileEntry[] = [
     content: fireControlPy,
   },
   {
+    path: 'python_simulator/mortar_sim/textures_panda.py',
+    fileName: 'textures_panda.py',
+    role: 'Процедурні текстури PNMImage для 3D-сцени',
+    content: texturesPandaPy,
+  },
+  {
+    path: 'python_simulator/mortar_sim/geom_panda.py',
+    fileName: 'geom_panda.py',
+    role: 'Гладка 3D-геометрія міномета, міни, мішків і неба',
+    content: geomPandaPy,
+  },
+  {
     path: 'python_simulator/mortar_sim/scene_3d.py',
     fileName: 'scene_3d.py',
-    role: 'Panda3D сцена + окреме вікно БПЛА',
+    role: 'Panda3D сцена з тінями + окреме вікно БПЛА',
     content: scene3dPy,
   },
   {

@@ -18,10 +18,16 @@ import { milsToRad } from '../simulation/units';
 import { mortarAudio } from './audio';
 import { create120mmMortarRig, MortarRig } from './mortarModel';
 import {
+  createAmmoCrateTexture,
+  createCamoNetTexture,
   createContactShadowTexture,
   createPaintedMetalBump,
+  createPitEarthTexture,
+  createSandbagTextures,
+  createShellBodyTexture,
   createStakeTexture,
   createTerrainTextures,
+  createWoodPlankTexture,
 } from './textures';
 import {
   create120mmShellMesh,
@@ -99,6 +105,7 @@ export class MortarSceneManager {
   // Lighting & fog for EO / FLIR restoration
   private sunLight: THREE.DirectionalLight;
   private hemiLight: THREE.HemisphereLight;
+  private muzzleFlashLight: THREE.PointLight;
   private daylightBg = new THREE.Color(0x8fa6b5);
   private flirBg = new THREE.Color(0x101413);
   private fog: THREE.FogExp2;
@@ -111,8 +118,8 @@ export class MortarSceneManager {
   private recoilOffset = 0;
 
   private cameraPreset: CameraPreset = 'firing_pos';
-  private cameraGoalPos = new THREE.Vector3(2.8, groundHeightAt(0, 0) + 1.55, 3.3);
-  private cameraGoalTarget = new THREE.Vector3(0, groundHeightAt(0, 0) + 1.05, -0.7);
+  private cameraGoalPos = new THREE.Vector3(3.1, groundHeightAt(0, 0) + 1.62, 3.4);
+  private cameraGoalTarget = new THREE.Vector3(0.15, groundHeightAt(0, 0) + 0.92, -0.35);
   private cameraTransitioning = false;
 
   // Drone camera spherical orbit around active target
@@ -205,8 +212,14 @@ export class MortarSceneManager {
 
     const maxAniso = this.renderer.capabilities.getMaxAnisotropy();
     const { map: terrainMap, bumpMap: terrainBump } = createTerrainTextures(maxAniso);
+    const { map: pitEarthMap, bumpMap: pitEarthBump } = createPitEarthTexture(maxAniso);
+    const { map: sandbagMap, bumpMap: sandbagBump } = createSandbagTextures(maxAniso);
+    const woodPlankMap = createWoodPlankTexture(maxAniso);
+    const ammoCrateMap = createAmmoCrateTexture(maxAniso);
+    const shellBodyMap = createShellBodyTexture(maxAniso);
+    const camoNetMap = createCamoNetTexture(maxAniso);
     const metalBump = createPaintedMetalBump(maxAniso);
-    const stakeTex = createStakeTexture(maxAniso);
+    const stakeTexture = createStakeTexture(maxAniso);
     const contactShadowTex = createContactShadowTexture();
 
     // Terrain
@@ -223,7 +236,22 @@ export class MortarSceneManager {
     this.mortarRig.root.position.set(0, baseY, 0);
     this.scene.add(this.mortarRig.root);
 
-    const pitProps = createFiringPositionProps(stakeTex, contactShadowTex);
+    this.muzzleFlashLight = new THREE.PointLight(0xffad42, 0, 22, 1.6);
+    this.muzzleFlashLight.position.set(0, baseY + 2.1, 0);
+    this.scene.add(this.muzzleFlashLight);
+
+    const pitProps = createFiringPositionProps({
+      pitEarthMap,
+      pitEarthBump,
+      sandbagMap,
+      sandbagBump,
+      woodPlankMap,
+      ammoCrateMap,
+      shellBodyMap,
+      camoNetMap,
+      stakeTexture,
+      contactShadowTex,
+    });
     this.scene.add(pitProps);
 
     // Targets & foliage
@@ -233,7 +261,7 @@ export class MortarSceneManager {
     this.scene.add(createEnvironmentFoliage());
 
     // Shell & Trajectory line
-    this.shellMesh = create120mmShellMesh();
+    this.shellMesh = create120mmShellMesh(shellBodyMap, 1.45, false);
     this.scene.add(this.shellMesh);
 
     const lineGeo = new THREE.BufferGeometry().setFromPoints([
@@ -482,8 +510,8 @@ export class MortarSceneManager {
     this.cameraPreset = preset;
     const baseY = groundHeightAt(0, 0);
     if (preset === 'firing_pos') {
-      this.cameraGoalPos.set(2.8, baseY + 1.55, 3.3);
-      this.cameraGoalTarget.set(0, baseY + 1.05, -0.7);
+      this.cameraGoalPos.set(3.1, baseY + 1.62, 3.4);
+      this.cameraGoalTarget.set(0.15, baseY + 0.92, -0.35);
       this.cameraTransitioning = true;
     } else if (preset === 'sight') {
       const az = this.targetMortarAzRad;
@@ -530,9 +558,11 @@ export class MortarSceneManager {
       this.recoilOffset
     );
 
-    // Muzzle blast particles (compact proportional puff at barrel mouth)
+    // Muzzle blast particles & transient flash illumination
     this.mortarRig.muzzlePoint.getWorldPosition(_vec3A);
-    this.spawnBlastParticles(_vec3A.x, _vec3A.y, _vec3A.z, 8, 0.15, true);
+    this.muzzleFlashLight.position.copy(_vec3A);
+    this.muzzleFlashLight.intensity = 22;
+    this.spawnBlastParticles(_vec3A.x, _vec3A.y, _vec3A.z, 12, 0.17, true);
 
     this.activeShot = {
       trajectory,
@@ -610,7 +640,8 @@ export class MortarSceneManager {
     const mortarMoving =
       Math.abs(this.targetMortarElevRad - this.currentMortarElevRad) > 0.0005 ||
       Math.abs(this.targetMortarAzRad - this.currentMortarAzRad) > 0.0005 ||
-      this.recoilOffset > 0.001;
+      this.recoilOffset > 0.001 ||
+      this.muzzleFlashLight.intensity > 0.05;
     const particlesAlive = this.particles.some((p) => p.active);
     return Boolean(
       this.activeShot ||
@@ -661,6 +692,12 @@ export class MortarSceneManager {
     if (azDiff < -Math.PI) azDiff += Math.PI * 2;
     this.currentMortarAzRad += azDiff * (1 - Math.exp(-9 * dt));
     this.recoilOffset = THREE.MathUtils.damp(this.recoilOffset, 0, 12, dt);
+    this.muzzleFlashLight.intensity = THREE.MathUtils.damp(
+      this.muzzleFlashLight.intensity,
+      0,
+      24,
+      dt
+    );
 
     this.mortarRig.updatePose(
       this.currentMortarElevRad,
@@ -709,9 +746,14 @@ export class MortarSceneManager {
         this.shellMesh.quaternion.copy(_quat);
 
         if (this.cameraPreset === 'follow_shell') {
-          _vec3A.set(pt.x - pt.vx * 0.12, pt.y + 12, pt.z - pt.vz * 0.12 + 16);
-          this.mainCamera.position.lerp(_vec3A, 1 - Math.exp(-8 * dt));
-          this.controls.target.lerp(_vec3B.set(pt.x, pt.y, pt.z), 1 - Math.exp(-12 * dt));
+          _vec3B.set(pt.vx, pt.vy, pt.vz).normalize();
+          _vec3A.set(pt.x - _vec3B.x * 3.8 + 1.35, pt.y + 1.15, pt.z - _vec3B.z * 3.8 + 1.35);
+          if (this.mainCamera.position.distanceTo(_vec3A) > 18) {
+            this.mainCamera.position.copy(_vec3A);
+          } else {
+            this.mainCamera.position.lerp(_vec3A, 1 - Math.exp(-16 * dt));
+          }
+          this.controls.target.set(pt.x, pt.y + 0.35, pt.z);
         }
 
         const nowMs = performance.now();

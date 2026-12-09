@@ -149,6 +149,20 @@ class TestBallisticsPython(unittest.TestCase):
         o2 = measure_impact_observation(s2.impact, target, corrected.azimuth_mils)
         self.assertLess(o2.radial_distance, o1.radial_distance * 0.35)
 
+    def test_procedural_audio_clips(self) -> None:
+        import wave
+        from mortar_sim.audio import ProceduralMortarAudio
+
+        audio = ProceduralMortarAudio()
+        expected = ["click", "impact"] + [f"fire_{c}" for c in range(7)]
+        for name in expected:
+            path = audio.get_clip_path(name)
+            self.assertTrue(os.path.isfile(path), f"Missing WAV clip: {name}")
+            with wave.open(path, "rb") as wf:
+                self.assertEqual(wf.getframerate(), 44100)
+                self.assertEqual(wf.getnchannels(), 1)
+                self.assertGreater(wf.getnframes(), 1500)
+
 
 if __name__ == "__main__":
     unittest.main()
