@@ -1,0 +1,906 @@
+import * as THREE from 'three';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+import {
+  sampleTrajectoryAtTime,
+  simulateTrajectory,
+} from '../simulation/ballistics';
+import { groundHeightAt } from '../simulation/terrain';
+import {
+  CameraPreset,
+  MortarSettings,
+  TargetInfo,
+  TrajectoryResult,
+  Vec3,
+  WeatherState,
+} from '../simulation/types';
+import { milsToRad } from '../simulation/units';
+import { mortarAudio } from './audio';
+import { create120mmMortarRig, MortarRig } from './mortarModel';
+import {
+  createContactShadowTexture,
+  createPaintedMetalBump,
+  createStakeTexture,
+  createTerrainTextures,
+} from './textures';
+import {
+  create120mmShellMesh,
+  createEnvironmentFoliage,
+  createFiringPositionProps,
+  createTargetModels,
+  createTerrainMesh,
+} from './worldModels';
+
+export type DroneVisionMode = 'eo' | 'flir';
+
+export interface ActiveShotAnimation {
+  trajectory: TrajectoryResult;
+  settings: MortarSettings;
+  elapsedFlightSec: number;
+  muzzleFlashTimer: number;
+  recoilTimer: number;
+  impacted: boolean;
+}
+
+interface SmokeParticle {
+  active: boolean;
+  x: number;
+  y: number;
+  z: number;
+  vx: number;
+  vy: number;
+  vz: number;
+  age: number;
+  life: number;
+  startScale: number;
+  endScale: number;
+  isFire: boolean;
+}
+
+export interface SceneCallbacks {
+  onShotImpact?: (
+    trajectory: TrajectoryResult,
+    settings: MortarSettings
+  ) => void;
+  onFlightProgress?: (elapsedSec: number, totalSec: number, altM: number) => void;
+}
+
+const _vec3A = new THREE.Vector3();
+const _vec3B = new THREE.Vector3();
+const _mat4 = new THREE.Matrix4();
+const _quat = new THREE.Quaternion();
+const _scale = new THREE.Vector3();
+const _up = new THREE.Vector3(0, 1, 0);
+const _color = new THREE.Color();
+
+export class MortarSceneManager {
+  public readonly isSoftwareGl: boolean;
+  private renderer: THREE.WebGLRenderer;
+  private scene: THREE.Scene;
+  private mainCamera: THREE.PerspectiveCamera;
+  private droneCamera: THREE.PerspectiveCamera;
+  private controls: OrbitControls;
+  private container: HTMLElement;
+  private droneContainer: HTMLElement | null = null;
+
+  private mortarRig: MortarRig;
+  private shellMesh: THREE.Group;
+  private trajectoryLine: THREE.Line;
+  private terrainMat: THREE.MeshStandardMaterial;
+  private heatMeshes: THREE.Mesh[] = [];
+  private cratersGroup: THREE.Group;
+  private impactRing: THREE.Mesh;
+
+  // Pooled particle ring buffer (InstancedMesh)
+  private particleMesh: THREE.InstancedMesh;
+  private particles: SmokeParticle[] = [];
+  private particleCursor = 0;
+
+  // Lighting & fog for EO / FLIR restoration
+  private sunLight: THREE.DirectionalLight;
+  private hemiLight: THREE.HemisphereLight;
+  private daylightBg = new THREE.Color(0x8fa6b5);
+  private flirBg = new THREE.Color(0x101413);
+  private fog: THREE.FogExp2;
+
+  // State
+  private targetMortarElevRad = THREE.MathUtils.degToRad(60);
+  private targetMortarAzRad = 0;
+  private currentMortarElevRad = THREE.MathUtils.degToRad(60);
+  private currentMortarAzRad = 0;
+  private recoilOffset = 0;
+
+  private cameraPreset: CameraPreset = 'firing_pos';
+  private cameraGoalPos = new THREE.Vector3(2.8, groundHeightAt(0, 0) + 1.55, 3.3);
+  private cameraGoalTarget = new THREE.Vector3(0, groundHeightAt(0, 0) + 1.05, -0.7);
+  private cameraTransitioning = false;
+
+  // Drone camera spherical orbit around active target
+  private droneCenter = new THREE.Vector3(420, groundHeightAt(420, -1590), -1590);
+  private droneYaw = 0.55;
+  private dronePitch = 0.62; // radians above horizontal
+  private droneDistance = 88;
+  private droneZoom: 1 | 2 | 4 = 1;
+  private droneVisionMode: DroneVisionMode = 'eo';
+  private droneVisible = true;
+  private droneDragging = false;
+  private droneLastPointer = { x: 0, y: 0 };
+
+  private activeShot: ActiveShotAnimation | null = null;
+  private timeScale = 2;
+  private showTrajectoryPreview = false;
+
+  private callbacks: SceneCallbacks = {};
+  private lastTickMs = performance.now();
+  private frameId = 0;
+  private renderBusy = false;
+  private renderDirty = false;
+  private disposed = false;
+  private lastHudNotify = 0;
+
+  constructor(
+    container: HTMLElement,
+    targets: TargetInfo[],
+    initialTarget: TargetInfo,
+    callbacks: SceneCallbacks
+  ) {
+    this.container = container;
+    this.callbacks = callbacks;
+
+    this.isSoftwareGl = (() => {
+      const gl = document.createElement('canvas').getContext('webgl2');
+      if (!gl) return true;
+      const ext = gl.getExtension('WEBGL_debug_renderer_info');
+      const param = ext ? ext.UNMASKED_RENDERER_WEBGL : gl.RENDERER;
+      const gpu = String(gl.getParameter(param));
+      gl.getExtension('WEBGL_lose_context')?.loseContext();
+      return /SwiftShader|llvmpipe|softpipe|Software|Basic Render/i.test(gpu);
+    })();
+
+    this.renderer = new THREE.WebGLRenderer({
+      antialias: !this.isSoftwareGl,
+      powerPreference: 'high-performance',
+      preserveDrawingBuffer: true,
+    });
+    this.renderer.outputColorSpace = THREE.SRGBColorSpace;
+    this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    this.renderer.toneMappingExposure = 1.05;
+    this.renderer.setPixelRatio(
+      this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio, 2)
+    );
+    this.renderer.shadowMap.enabled = !this.isSoftwareGl;
+    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    this.renderer.autoClear = false;
+    this.renderer.setSize(container.clientWidth || 1280, container.clientHeight || 720);
+    container.appendChild(this.renderer.domElement);
+
+    this.scene = new THREE.Scene();
+    this.scene.background = this.daylightBg.clone();
+    this.fog = new THREE.FogExp2(0x8fa6b5, 0.00022);
+    this.scene.fog = this.fog;
+
+    // Mandatory studio environment reflection map on every device
+    const pmrem = new THREE.PMREMGenerator(this.renderer);
+    this.scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+    pmrem.dispose();
+
+    // Warm sun key light + cool sky/ground fill
+    this.sunLight = new THREE.DirectionalLight(0xfff1d6, 2.1);
+    this.sunLight.position.set(160, 240, 110);
+    this.sunLight.castShadow = !this.isSoftwareGl;
+    this.sunLight.shadow.mapSize.set(1024, 1024);
+    this.sunLight.shadow.camera.near = 20;
+    this.sunLight.shadow.camera.far = 520;
+    const d = 18;
+    this.sunLight.shadow.camera.left = -d;
+    this.sunLight.shadow.camera.right = d;
+    this.sunLight.shadow.camera.top = d;
+    this.sunLight.shadow.camera.bottom = -d;
+    this.sunLight.shadow.bias = -0.0005;
+    this.sunLight.shadow.normalBias = 0.02;
+    this.scene.add(this.sunLight);
+
+    this.hemiLight = new THREE.HemisphereLight(0x9bc0d9, 0x4b4636, 0.85);
+    this.scene.add(this.hemiLight);
+
+    const maxAniso = this.renderer.capabilities.getMaxAnisotropy();
+    const { map: terrainMap, bumpMap: terrainBump } = createTerrainTextures(maxAniso);
+    const metalBump = createPaintedMetalBump(maxAniso);
+    const stakeTex = createStakeTexture(maxAniso);
+    const contactShadowTex = createContactShadowTexture();
+
+    // Terrain
+    const { mesh: terrainMesh, material: terrainMat } = createTerrainMesh(
+      terrainMap,
+      terrainBump
+    );
+    this.terrainMat = terrainMat;
+    this.scene.add(terrainMesh);
+
+    // Mortar Firing Position
+    const baseY = groundHeightAt(0, 0);
+    this.mortarRig = create120mmMortarRig(metalBump);
+    this.mortarRig.root.position.set(0, baseY, 0);
+    this.scene.add(this.mortarRig.root);
+
+    const pitProps = createFiringPositionProps(stakeTex, contactShadowTex);
+    this.scene.add(pitProps);
+
+    // Targets & foliage
+    const { group: targetsGroup, heatMeshes } = createTargetModels(targets);
+    this.heatMeshes = heatMeshes;
+    this.scene.add(targetsGroup);
+    this.scene.add(createEnvironmentFoliage());
+
+    // Shell & Trajectory line
+    this.shellMesh = create120mmShellMesh();
+    this.scene.add(this.shellMesh);
+
+    const lineGeo = new THREE.BufferGeometry().setFromPoints([
+      new THREE.Vector3(0, baseY + 1, 0),
+      new THREE.Vector3(0, baseY + 1, -10),
+    ]);
+    this.trajectoryLine = new THREE.Line(
+      lineGeo,
+      new THREE.LineDashedMaterial({
+        color: 0xd99b26,
+        dashSize: 14,
+        gapSize: 8,
+        transparent: true,
+        opacity: 0.75,
+      })
+    );
+    this.trajectoryLine.visible = false;
+    this.scene.add(this.trajectoryLine);
+
+    // Blast craters & latest impact beacon
+    this.cratersGroup = new THREE.Group();
+    this.scene.add(this.cratersGroup);
+
+    this.impactRing = new THREE.Mesh(
+      new THREE.RingGeometry(4, 5.5, 28),
+      new THREE.MeshBasicMaterial({
+        color: 0xdc4a38,
+        side: THREE.DoubleSide,
+        transparent: true,
+        opacity: 0.85,
+        depthWrite: false,
+      })
+    );
+    this.impactRing.rotation.x = -Math.PI / 2;
+    this.impactRing.visible = false;
+    this.scene.add(this.impactRing);
+
+    // Pooled particle ring buffer (180 particles)
+    const pGeo = new THREE.IcosahedronGeometry(1, 1);
+    const pMat = new THREE.MeshStandardMaterial({
+      color: 0xffffff,
+      roughness: 0.9,
+      metalness: 0.0,
+    });
+    const maxParticles = 180;
+    this.particleMesh = new THREE.InstancedMesh(pGeo, pMat, maxParticles);
+    this.particleMesh.frustumCulled = false;
+    this.particleMesh.instanceColor = new THREE.InstancedBufferAttribute(
+      new Float32Array(maxParticles * 3),
+      3
+    );
+    for (let i = 0; i < maxParticles; i++) {
+      this.particles.push({
+        active: false,
+        x: 0,
+        y: -999,
+        z: 0,
+        vx: 0,
+        vy: 0,
+        vz: 0,
+        age: 0,
+        life: 1,
+        startScale: 1,
+        endScale: 3,
+        isFire: false,
+      });
+      _mat4.makeScale(0, 0, 0);
+      this.particleMesh.setMatrixAt(i, _mat4);
+      this.particleMesh.setColorAt(i, _color.setHex(0x888888));
+    }
+    this.particleMesh.instanceMatrix.needsUpdate = true;
+    this.scene.add(this.particleMesh);
+
+    // Cameras
+    const w = container.clientWidth || 1280;
+    const h = container.clientHeight || 720;
+    this.mainCamera = new THREE.PerspectiveCamera(48, w / h, 0.2, 8500);
+    this.mainCamera.position.copy(this.cameraGoalPos);
+
+    this.droneCamera = new THREE.PerspectiveCamera(42, 16 / 10, 1, 7500);
+    this.focusDroneOnTarget(initialTarget);
+
+    this.controls = new OrbitControls(this.mainCamera, this.renderer.domElement);
+    this.controls.enableDamping = !this.isSoftwareGl;
+    this.controls.dampingFactor = 0.07;
+    this.controls.maxPolarAngle = Math.PI / 2 - 0.03;
+    this.controls.minDistance = 1.6;
+    this.controls.maxDistance = 650;
+    this.controls.target.copy(this.cameraGoalTarget);
+
+    this.controls.addEventListener('start', () => {
+      this.cameraTransitioning = false;
+    });
+    this.controls.addEventListener('change', () => {
+      if (!this.isLoopActive()) {
+        this.requestRender();
+      }
+    });
+
+    if (!this.isSoftwareGl) {
+      this.renderer.compile(this.scene, this.mainCamera);
+    }
+
+    window.addEventListener('resize', this.handleResize);
+    this.renderFrame();
+    this.requestRender();
+  }
+
+  public setCallbacks(cb: SceneCallbacks): void {
+    this.callbacks = cb;
+  }
+
+  public attachDroneViewport(el: HTMLElement | null): void {
+    if (this.droneContainer === el) return;
+    if (this.droneContainer) {
+      this.droneContainer.removeEventListener('pointerdown', this.onDronePointerDown);
+      this.droneContainer.removeEventListener('wheel', this.onDroneWheel);
+    }
+    this.droneContainer = el;
+    if (el) {
+      el.addEventListener('pointerdown', this.onDronePointerDown);
+      el.addEventListener('wheel', this.onDroneWheel, { passive: false });
+    }
+    this.requestRender();
+  }
+
+  private onDronePointerDown = (e: PointerEvent) => {
+    this.droneDragging = true;
+    this.droneLastPointer = { x: e.clientX, y: e.clientY };
+    window.addEventListener('pointermove', this.onDronePointerMove);
+    window.addEventListener('pointerup', this.onDronePointerUp);
+  };
+
+  private onDronePointerMove = (e: PointerEvent) => {
+    if (!this.droneDragging) return;
+    const dx = e.clientX - this.droneLastPointer.x;
+    const dy = e.clientY - this.droneLastPointer.y;
+    this.droneLastPointer = { x: e.clientX, y: e.clientY };
+    this.droneYaw -= dx * 0.007;
+    this.dronePitch = THREE.MathUtils.clamp(this.dronePitch + dy * 0.006, 0.25, 1.45);
+    this.updateDroneCameraTransform();
+    this.requestRender();
+  };
+
+  private onDronePointerUp = () => {
+    this.droneDragging = false;
+    window.removeEventListener('pointermove', this.onDronePointerMove);
+    window.removeEventListener('pointerup', this.onDronePointerUp);
+  };
+
+  private onDroneWheel = (e: WheelEvent) => {
+    e.preventDefault();
+    this.droneDistance = THREE.MathUtils.clamp(
+      this.droneDistance + e.deltaY * 0.25,
+      65,
+      460
+    );
+    this.updateDroneCameraTransform();
+    this.requestRender();
+  };
+
+  public setDroneVisible(visible: boolean): void {
+    this.droneVisible = visible;
+    this.requestRender();
+  }
+
+  public setDroneVisionMode(mode: DroneVisionMode): void {
+    this.droneVisionMode = mode;
+    this.requestRender();
+  }
+
+  public setDroneZoom(zoom: 1 | 2 | 4): void {
+    this.droneZoom = zoom;
+    this.droneCamera.fov = 42 / zoom;
+    this.droneCamera.updateProjectionMatrix();
+    this.requestRender();
+  }
+
+  public focusDroneOnTarget(target: TargetInfo): void {
+    this.droneCenter.set(target.position.x, target.position.y + 1.5, target.position.z);
+    this.droneYaw = 0.55;
+    this.dronePitch = 0.62;
+    this.droneDistance = 88;
+    this.updateDroneCameraTransform();
+    if (this.cameraPreset === 'target_area') {
+      this.setCameraPreset('target_area', target);
+    }
+    this.requestRender();
+  }
+
+  public focusDroneOnImpact(impact: Vec3): void {
+    this.droneCenter.set(impact.x, impact.y + 1.5, impact.z);
+    this.updateDroneCameraTransform();
+    this.requestRender();
+  }
+
+  private updateDroneCameraTransform(): void {
+    const horiz = Math.cos(this.dronePitch) * this.droneDistance;
+    const vert = Math.sin(this.dronePitch) * this.droneDistance;
+    this.droneCamera.position.set(
+      this.droneCenter.x + Math.sin(this.droneYaw) * horiz,
+      this.droneCenter.y + vert,
+      this.droneCenter.z + Math.cos(this.droneYaw) * horiz
+    );
+    this.droneCamera.lookAt(this.droneCenter);
+  }
+
+  public setMortarSettings(settings: MortarSettings, weather?: WeatherState): void {
+    this.targetMortarElevRad = milsToRad(settings.elevationMils);
+    this.targetMortarAzRad = milsToRad(settings.azimuthMils);
+
+    if (this.showTrajectoryPreview && weather) {
+      this.updateTrajectoryPreview(settings, weather);
+    }
+    this.ensureLoopRunning();
+  }
+
+  public setTrajectoryPreview(
+    enabled: boolean,
+    settings: MortarSettings,
+    weather: WeatherState
+  ): void {
+    this.showTrajectoryPreview = enabled;
+    this.trajectoryLine.visible = enabled;
+    if (enabled) {
+      this.updateTrajectoryPreview(settings, weather);
+    }
+    this.requestRender();
+  }
+
+  public updateTrajectoryPreview(settings: MortarSettings, weather: WeatherState): void {
+    if (!this.showTrajectoryPreview) return;
+    const sim = simulateTrajectory(settings, weather, { sampleIntervalSec: 0.35, dt: 0.06 });
+    const pts = sim.points.map((p) => new THREE.Vector3(p.x, p.y, p.z));
+    this.trajectoryLine.geometry.dispose();
+    this.trajectoryLine.geometry = new THREE.BufferGeometry().setFromPoints(pts);
+    this.trajectoryLine.computeLineDistances();
+    this.requestRender();
+  }
+
+  public setTimeScale(scale: number): void {
+    this.timeScale = scale;
+  }
+
+  public setCameraPreset(preset: CameraPreset, activeTarget?: TargetInfo): void {
+    this.cameraPreset = preset;
+    const baseY = groundHeightAt(0, 0);
+    if (preset === 'firing_pos') {
+      this.cameraGoalPos.set(2.8, baseY + 1.55, 3.3);
+      this.cameraGoalTarget.set(0, baseY + 1.05, -0.7);
+      this.cameraTransitioning = true;
+    } else if (preset === 'sight') {
+      const az = this.targetMortarAzRad;
+      const backX = -Math.sin(az) * 1.1 - Math.cos(az) * 0.45;
+      const backZ = Math.cos(az) * 1.1 - Math.sin(az) * 0.45;
+      this.cameraGoalPos.set(backX, baseY + 1.48, backZ);
+      this.cameraGoalTarget.set(
+        Math.sin(az) * 4,
+        baseY + 1.42,
+        -Math.cos(az) * 4
+      );
+      this.cameraTransitioning = true;
+    } else if (preset === 'target_area' && activeTarget) {
+      this.cameraGoalPos.set(
+        activeTarget.position.x + 85,
+        activeTarget.position.y + 52,
+        activeTarget.position.z + 95
+      );
+      this.cameraGoalTarget.copy(
+        _vec3A.set(activeTarget.position.x, activeTarget.position.y + 1.5, activeTarget.position.z)
+      );
+      this.cameraTransitioning = true;
+    } else if (preset === 'follow_shell') {
+      this.cameraTransitioning = false;
+    }
+    this.ensureLoopRunning();
+  }
+
+  public fireShot(settings: MortarSettings, weather: WeatherState): TrajectoryResult {
+    const trajectory = simulateTrajectory(settings, weather, {
+      sampleIntervalSec: 0.08,
+      dt: 0.03,
+    });
+
+    // Snap mortar to exact firing angles
+    this.targetMortarElevRad = milsToRad(settings.elevationMils);
+    this.targetMortarAzRad = milsToRad(settings.azimuthMils);
+    this.currentMortarElevRad = this.targetMortarElevRad;
+    this.currentMortarAzRad = this.targetMortarAzRad;
+    this.recoilOffset = 0.14;
+    this.mortarRig.updatePose(
+      this.currentMortarElevRad,
+      this.currentMortarAzRad,
+      this.recoilOffset
+    );
+
+    // Muzzle blast particles (compact proportional puff at barrel mouth)
+    this.mortarRig.muzzlePoint.getWorldPosition(_vec3A);
+    this.spawnBlastParticles(_vec3A.x, _vec3A.y, _vec3A.z, 8, 0.15, true);
+
+    this.activeShot = {
+      trajectory,
+      settings,
+      elapsedFlightSec: 0,
+      muzzleFlashTimer: 0.18,
+      recoilTimer: 0.35,
+      impacted: false,
+    };
+    this.shellMesh.visible = true;
+    mortarAudio.playMortarFire(settings.charge);
+
+    this.ensureLoopRunning();
+    return trajectory;
+  }
+
+  public clearCraters(): void {
+    while (this.cratersGroup.children.length > 0) {
+      const child = this.cratersGroup.children[0] as THREE.Mesh;
+      child.geometry?.dispose();
+      this.cratersGroup.remove(child);
+    }
+    this.impactRing.visible = false;
+    this.requestRender();
+  }
+
+  private spawnCrater(pos: Vec3): void {
+    const crater = new THREE.Mesh(
+      new THREE.CircleGeometry(3.2, 18),
+      new THREE.MeshBasicMaterial({
+        color: 0x1e1a16,
+        transparent: true,
+        opacity: 0.88,
+        depthWrite: false,
+      })
+    );
+    crater.rotation.x = -Math.PI / 2;
+    crater.position.set(pos.x, pos.y + 0.12, pos.z);
+    this.cratersGroup.add(crater);
+
+    this.impactRing.position.set(pos.x, pos.y + 0.22, pos.z);
+    this.impactRing.visible = true;
+  }
+
+  private spawnBlastParticles(
+    x: number,
+    y: number,
+    z: number,
+    count: number,
+    scaleMul: number,
+    includeFire: boolean
+  ): void {
+    for (let i = 0; i < count; i++) {
+      const p = this.particles[this.particleCursor];
+      this.particleCursor = (this.particleCursor + 1) % this.particles.length;
+      const isFire = includeFire && i < Math.ceil(count * 0.35);
+      p.active = true;
+      p.x = x + (Math.random() - 0.5) * 1.4 * scaleMul;
+      p.y = y + Math.random() * 0.6 * scaleMul;
+      p.z = z + (Math.random() - 0.5) * 1.4 * scaleMul;
+      const angle = Math.random() * Math.PI * 2;
+      const spread = (1.5 + Math.random() * 5.5) * scaleMul;
+      p.vx = Math.cos(angle) * spread;
+      p.vy = (isFire ? 6 : 3.5 + Math.random() * 8) * scaleMul;
+      p.vz = Math.sin(angle) * spread;
+      p.age = 0;
+      p.life = isFire ? 0.38 + Math.random() * 0.2 : 2.6 + Math.random() * 2.2;
+      p.startScale = (isFire ? 1.2 : 1.0) * scaleMul;
+      p.endScale = (isFire ? 3.8 : 7.5) * scaleMul;
+      p.isFire = isFire;
+    }
+  }
+
+  private isLoopActive(): boolean {
+    const mortarMoving =
+      Math.abs(this.targetMortarElevRad - this.currentMortarElevRad) > 0.0005 ||
+      Math.abs(this.targetMortarAzRad - this.currentMortarAzRad) > 0.0005 ||
+      this.recoilOffset > 0.001;
+    const particlesAlive = this.particles.some((p) => p.active);
+    return Boolean(
+      this.activeShot ||
+        mortarMoving ||
+        particlesAlive ||
+        this.cameraTransitioning
+    );
+  }
+
+  private ensureLoopRunning(): void {
+    if (this.disposed || this.frameId !== 0) return;
+    this.lastTickMs = performance.now();
+    this.tick();
+  }
+
+  private tick = (): void => {
+    if (this.disposed) return;
+    const now = performance.now();
+    const rawDt = (now - this.lastTickMs) / 1000;
+    this.lastTickMs = now;
+    const dt = Math.min(rawDt || 0.016, 0.05);
+
+    this.stepSimulation(dt);
+    this.renderFrame();
+
+    if (this.isLoopActive()) {
+      if (this.isSoftwareGl) {
+        this.afterDraw(this.tick);
+      } else {
+        this.frameId = requestAnimationFrame(this.tick);
+      }
+    } else {
+      this.frameId = 0;
+    }
+  };
+
+  private stepSimulation(dt: number): void {
+    // Smooth mortar aiming articulation
+    this.currentMortarElevRad = THREE.MathUtils.damp(
+      this.currentMortarElevRad,
+      this.targetMortarElevRad,
+      9,
+      dt
+    );
+    // Shortest-angle azimuth interpolation
+    let azDiff = this.targetMortarAzRad - this.currentMortarAzRad;
+    if (azDiff > Math.PI) azDiff -= Math.PI * 2;
+    if (azDiff < -Math.PI) azDiff += Math.PI * 2;
+    this.currentMortarAzRad += azDiff * (1 - Math.exp(-9 * dt));
+    this.recoilOffset = THREE.MathUtils.damp(this.recoilOffset, 0, 12, dt);
+
+    this.mortarRig.updatePose(
+      this.currentMortarElevRad,
+      this.currentMortarAzRad,
+      this.recoilOffset
+    );
+
+    // Smooth camera preset transitions
+    if (this.cameraTransitioning) {
+      const alpha = 1 - Math.exp(-7 * dt);
+      this.mainCamera.position.lerp(this.cameraGoalPos, alpha);
+      this.controls.target.lerp(this.cameraGoalTarget, alpha);
+      if (
+        this.mainCamera.position.distanceTo(this.cameraGoalPos) < 0.05 &&
+        this.controls.target.distanceTo(this.cameraGoalTarget) < 0.05
+      ) {
+        this.cameraTransitioning = false;
+      }
+    }
+
+    // Active shell flight
+    if (this.activeShot && !this.activeShot.impacted) {
+      const shot = this.activeShot;
+      shot.elapsedFlightSec += dt * this.timeScale;
+
+      if (shot.elapsedFlightSec >= shot.trajectory.flightTime) {
+        // Impact!
+        shot.impacted = true;
+        this.shellMesh.visible = false;
+        const imp = shot.trajectory.impact;
+        this.spawnCrater(imp);
+        this.spawnBlastParticles(imp.x, imp.y + 0.5, imp.z, 34, 2.8, true);
+        mortarAudio.playImpactExplosion(1);
+        this.callbacks.onFlightProgress?.(
+          shot.trajectory.flightTime,
+          shot.trajectory.flightTime,
+          0
+        );
+        this.callbacks.onShotImpact?.(shot.trajectory, shot.settings);
+        this.activeShot = null;
+      } else {
+        const pt = sampleTrajectoryAtTime(shot.trajectory, shot.elapsedFlightSec);
+        this.shellMesh.position.set(pt.x, pt.y, pt.z);
+        _vec3B.set(pt.vx, pt.vy, pt.vz).normalize();
+        _quat.setFromUnitVectors(_up, _vec3B);
+        this.shellMesh.quaternion.copy(_quat);
+
+        if (this.cameraPreset === 'follow_shell') {
+          _vec3A.set(pt.x - pt.vx * 0.12, pt.y + 12, pt.z - pt.vz * 0.12 + 16);
+          this.mainCamera.position.lerp(_vec3A, 1 - Math.exp(-8 * dt));
+          this.controls.target.lerp(_vec3B.set(pt.x, pt.y, pt.z), 1 - Math.exp(-12 * dt));
+        }
+
+        const nowMs = performance.now();
+        if (nowMs - this.lastHudNotify > 100) {
+          this.lastHudNotify = nowMs;
+          this.callbacks.onFlightProgress?.(
+            shot.elapsedFlightSec,
+            shot.trajectory.flightTime,
+            Math.max(0, Math.round(pt.y - groundHeightAt(pt.x, pt.z)))
+          );
+        }
+      }
+    }
+
+    // Update pooled particles
+    let anyParticleUpdated = false;
+    for (let i = 0; i < this.particles.length; i++) {
+      const p = this.particles[i];
+      if (!p.active) continue;
+      anyParticleUpdated = true;
+      p.age += dt;
+      if (p.age >= p.life) {
+        p.active = false;
+        _mat4.makeScale(0, 0, 0);
+        this.particleMesh.setMatrixAt(i, _mat4);
+        continue;
+      }
+      const u = p.age / p.life;
+      p.x += p.vx * dt;
+      p.y += p.vy * dt;
+      p.z += p.vz * dt;
+      p.vx *= 1 - 1.4 * dt;
+      p.vz *= 1 - 1.4 * dt;
+      p.vy *= 1 - 0.8 * dt;
+
+      const s = THREE.MathUtils.lerp(p.startScale, p.endScale, Math.sqrt(u));
+      const fadeScale = s * (1 - u * 0.35);
+      _vec3A.set(p.x, p.y, p.z);
+      _quat.identity();
+      _scale.set(fadeScale, fadeScale, fadeScale);
+      _mat4.compose(_vec3A, _quat, _scale);
+      this.particleMesh.setMatrixAt(i, _mat4);
+
+      if (p.isFire) {
+        _color.setHex(u < 0.4 ? 0xffb347 : 0xe05a2b);
+      } else {
+        const g = THREE.MathUtils.lerp(0.28, 0.62, u);
+        _color.setRGB(g, g, g);
+      }
+      this.particleMesh.setColorAt(i, _color);
+    }
+
+    if (anyParticleUpdated) {
+      this.particleMesh.instanceMatrix.needsUpdate = true;
+      if (this.particleMesh.instanceColor) {
+        this.particleMesh.instanceColor.needsUpdate = true;
+      }
+    }
+
+    this.controls.update();
+  }
+
+  private renderFrame(): void {
+    const canvas = this.renderer.domElement;
+    const width = this.container.clientWidth || canvas.clientWidth;
+    const height = this.container.clientHeight || canvas.clientHeight;
+    if (width <= 0 || height <= 0) return;
+
+    // 1. Main 3D Viewport
+    this.renderer.setScissorTest(false);
+    this.renderer.setViewport(0, 0, width, height);
+    this.renderer.clear(true, true, true);
+    this.renderer.render(this.scene, this.mainCamera);
+
+    // 2. Separate UAV Drone Video Viewport (if mounted & visible)
+    if (this.droneVisible && this.droneContainer) {
+      const rect = this.droneContainer.getBoundingClientRect();
+      const canvasRect = canvas.getBoundingClientRect();
+      if (rect.width > 12 && rect.height > 12) {
+        const vx = Math.max(0, Math.round(rect.left - canvasRect.left));
+        const vy = Math.max(0, Math.round(canvasRect.bottom - rect.bottom));
+        const vw = Math.min(width - vx, Math.round(rect.width));
+        const vh = Math.min(height - vy, Math.round(rect.height));
+
+        if (vw > 4 && vh > 4) {
+          this.droneCamera.aspect = vw / vh;
+          this.droneCamera.updateProjectionMatrix();
+
+          const isFlir = this.droneVisionMode === 'flir';
+          if (isFlir) {
+            this.scene.background = this.flirBg;
+            this.fog.color.copy(this.flirBg);
+            this.terrainMat.color.setHex(0x3a403f);
+            this.sunLight.intensity = 0.9;
+            this.hemiLight.intensity = 0.4;
+            for (const m of this.heatMeshes) {
+              const mat = m.material as THREE.MeshStandardMaterial;
+              mat.emissive.setHex(0xe8ede8);
+              mat.emissiveIntensity = 1.15;
+            }
+          }
+
+          this.renderer.setScissorTest(true);
+          this.renderer.setViewport(vx, vy, vw, vh);
+          this.renderer.setScissor(vx, vy, vw, vh);
+          this.renderer.clear(true, true, true);
+          this.renderer.render(this.scene, this.droneCamera);
+          this.renderer.setScissorTest(false);
+
+          if (isFlir) {
+            this.scene.background = this.daylightBg;
+            this.fog.color.copy(this.daylightBg);
+            this.terrainMat.color.setHex(0xffffff);
+            this.sunLight.intensity = 2.1;
+            this.hemiLight.intensity = 0.85;
+            for (const m of this.heatMeshes) {
+              const mat = m.material as THREE.MeshStandardMaterial;
+              mat.emissive.setHex(0x000000);
+              mat.emissiveIntensity = 0;
+            }
+          }
+        }
+      }
+    }
+  }
+
+  public requestRender(): void {
+    if (this.disposed || this.frameId !== 0) return;
+    if (this.renderBusy) {
+      this.renderDirty = true;
+      return;
+    }
+    this.renderBusy = true;
+    requestAnimationFrame(() => {
+      if (this.disposed) return;
+      this.renderDirty = false;
+      this.controls.update();
+      this.renderFrame();
+      const done = () => {
+        this.renderBusy = false;
+        if (this.renderDirty) this.requestRender();
+      };
+      if (this.isSoftwareGl) {
+        this.afterDraw(done);
+      } else {
+        done();
+      }
+    });
+  }
+
+  private afterDraw(cb: () => void): void {
+    const gl = this.renderer.getContext() as WebGL2RenderingContext;
+    const sync = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
+    gl.flush();
+    const poll = () => {
+      if (this.disposed) return;
+      const state = sync && gl.getSyncParameter(sync, gl.SYNC_STATUS);
+      if (state === gl.UNSIGNALED) {
+        this.frameId = window.setTimeout(poll, 5);
+      } else {
+        if (sync) gl.deleteSync(sync);
+        this.frameId = 0;
+        window.setTimeout(cb, 80);
+      }
+    };
+    this.frameId = window.setTimeout(poll, 5);
+  }
+
+  private handleResize = (): void => {
+    const w = this.container.clientWidth || window.innerWidth;
+    const h = this.container.clientHeight || window.innerHeight;
+    this.mainCamera.aspect = w / h;
+    this.mainCamera.updateProjectionMatrix();
+    this.renderer.setSize(w, h);
+    this.requestRender();
+  };
+
+  public dispose(): void {
+    this.disposed = true;
+    cancelAnimationFrame(this.frameId);
+    clearTimeout(this.frameId);
+    window.removeEventListener('resize', this.handleResize);
+    window.removeEventListener('pointermove', this.onDronePointerMove);
+    window.removeEventListener('pointerup', this.onDronePointerUp);
+    this.attachDroneViewport(null);
+    this.controls.dispose();
+    this.renderer.dispose();
+    if (this.renderer.domElement.parentNode === this.container) {
+      this.container.removeChild(this.renderer.domElement);
+    }
+  }
+}

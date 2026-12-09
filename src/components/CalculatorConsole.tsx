@@ -1,0 +1,880 @@
+import React, { useMemo, useState } from 'react';
+import {
+  Calculator,
+  ChevronDown,
+  ChevronUp,
+  Wind,
+  Compass,
+  Crosshair,
+  Flame,
+  Sliders,
+} from 'lucide-react';
+import {
+  CHARGES,
+  MAX_ELEVATION_MILS,
+  MIN_ELEVATION_MILS,
+  getMortarMuzzlePosition,
+} from '../simulation/ballistics';
+import {
+  TRAINING_TARGETS,
+  WEATHER_PRESETS,
+  applyFireCorrection,
+  computeMeteoBreakdown,
+} from '../simulation/fireControl';
+import {
+  CameraPreset,
+  ChargeIndex,
+  MortarSettings,
+  ShotRecord,
+  TargetInfo,
+  TrainingMode,
+  WeatherState,
+} from '../simulation/types';
+import {
+  formatMils,
+  milsToDeg,
+  normalizeMils,
+  parseMils,
+  worldToTacticalGrid,
+} from '../simulation/units';
+
+type ConsoleTab = 'aim' | 'calc' | 'adjust' | 'weather';
+
+interface CalculatorConsoleProps {
+  mode: TrainingMode;
+  settings: MortarSettings;
+  onSettingsChange: (next: MortarSettings) => void;
+  weather: WeatherState;
+  onWeatherChange: (next: WeatherState) => void;
+  activeTarget: TargetInfo;
+  onTargetChange: (next: TargetInfo) => void;
+  shots: ShotRecord[];
+  onFire: () => void;
+  flightState: { active: boolean; elapsed: number; total: number; altM: number };
+  timeScale: number;
+  onTimeScaleChange: (scale: number) => void;
+  cameraPreset: CameraPreset;
+  onCameraPresetChange: (preset: CameraPreset) => void;
+  trajectoryPreview: boolean;
+  onToggleTrajectoryPreview: (val: boolean) => void;
+}
+
+export const CalculatorConsole: React.FC<CalculatorConsoleProps> = ({
+  mode,
+  settings,
+  onSettingsChange,
+  weather,
+  onWeatherChange,
+  activeTarget,
+  onTargetChange,
+  shots,
+  onFire,
+  flightState,
+  timeScale,
+  onTimeScaleChange,
+  cameraPreset,
+  onCameraPresetChange,
+  trajectoryPreview,
+  onToggleTrajectoryPreview,
+}) => {
+  const [collapsed, setCollapsed] = useState(false);
+  const [activeTab, setActiveTab] = useState<ConsoleTab>('aim');
+
+  // Combat mode manual calculator check inputs
+  const [studentElevInput, setStudentElevInput] = useState('');
+  const [studentAzInput, setStudentAzInput] = useState('');
+  const [checkFeedback, setCheckFeedback] = useState<string | null>(null);
+
+  // Observer fire correction inputs (+ = Вправо / Більше, - = Вліво / Менше)
+  const [corrLateral, setCorrLateral] = useState<number>(0);
+  const [corrRange, setCorrRange] = useState<number>(0);
+
+  const mortarOrigin = useMemo(() => getMortarMuzzlePosition(), []);
+  const mortarGrid = useMemo(() => worldToTacticalGrid(mortarOrigin), [mortarOrigin]);
+  const targetGrid = useMemo(
+    () => worldToTacticalGrid(activeTarget.position),
+    [activeTarget.position]
+  );
+
+  const breakdown = useMemo(
+    () => computeMeteoBreakdown(activeTarget, weather, settings.charge),
+    [activeTarget, weather, settings.charge]
+  );
+
+  const optimalBreakdown = useMemo(
+    () => computeMeteoBreakdown(activeTarget, weather),
+    [activeTarget, weather]
+  );
+
+  const lastShot = shots.length > 0 ? shots[shots.length - 1] : null;
+
+  const updateElevation = (nextMils: number) => {
+    const clamped = Math.max(
+      MIN_ELEVATION_MILS,
+      Math.min(MAX_ELEVATION_MILS, Math.round(nextMils))
+    );
+    onSettingsChange({ ...settings, elevationMils: clamped });
+  };
+
+  const updateAzimuth = (nextMils: number) => {
+    onSettingsChange({ ...settings, azimuthMils: normalizeMils(nextMils) });
+  };
+
+  const handleCheckStudentCalc = () => {
+    const eVal = parseMils(studentElevInput);
+    const aVal = parseMils(studentAzInput);
+    if (eVal === null || aVal === null) {
+      setCheckFeedback('Введіть коректні значення у тисячних (напр. 10-45).');
+      return;
+    }
+    const elevErr = Math.abs(eVal - breakdown.recommendedElevationMils);
+    let azErr = Math.abs(aVal - breakdown.computedAzimuthMils);
+    if (azErr > 3000) azErr = 6000 - azErr;
+
+    if (elevErr <= 12 && azErr <= 8) {
+      setCheckFeedback(
+        `Точний розрахунок! Похибка: приціл ±${elevErr} тд, напрямок ±${azErr} тд. Перенесено на міномет.`
+      );
+      onSettingsChange({
+        charge: settings.charge,
+        elevationMils: Math.max(MIN_ELEVATION_MILS, Math.min(MAX_ELEVATION_MILS, eVal)),
+        azimuthMils: aVal,
+      });
+    } else {
+      setCheckFeedback(
+        `Потрібне уточнення: перевірте поправки на вітер (${breakdown.deltaAzimuthMils >= 0 ? '+' : ''}${breakdown.deltaAzimuthMils} тд) та дальність (${breakdown.totalRangeCorrectionM >= 0 ? '+' : ''}${breakdown.totalRangeCorrectionM} м).`
+      );
+    }
+  };
+
+  const handleApplyCorrection = () => {
+    const res = applyFireCorrection(
+      settings,
+      breakdown.topoRangeM,
+      corrLateral,
+      corrRange
+    );
+    onSettingsChange(res.nextSettings);
+    setCorrLateral(0);
+    setCorrRange(0);
+    setActiveTab('aim');
+  };
+
+  const handleCopyFromDrone = () => {
+    if (!lastShot) return;
+    // Observer saw lateralMeters (+ = fell Right -> move Left = -lateralMeters)
+    // and rangeMeters (+ = fell Over -> move Short = -rangeMeters)
+    setCorrLateral(-lastShot.observation.lateralMeters);
+    setCorrRange(-lastShot.observation.rangeMeters);
+  };
+
+  return (
+    <aside
+      aria-label="Пульт обчислювача та наведення"
+      className="fixed bottom-4 left-4 z-20 w-[min(780px,calc(100vw-32px))] pointer-events-auto"
+    >
+      {/* Collapse / Expand Handle */}
+      <div className="flex items-center justify-between mb-1.5 px-1">
+        <button
+          type="button"
+          onClick={() => setCollapsed((c) => !c)}
+          aria-expanded={!collapsed}
+          className="flex items-center gap-1.5 px-3 py-1 rounded bg-[#191e1c] hover:bg-[#212825] border border-white/15 text-xs font-medium text-[#eef2ee]"
+        >
+          {collapsed ? (
+            <>
+              <ChevronUp className="w-3.5 h-3.5 text-[#d99b26]" />
+              <span>Розгорнути пульт обчислювача</span>
+            </>
+          ) : (
+            <>
+              <ChevronDown className="w-3.5 h-3.5 text-[#d99b26]" />
+              <span>Згорнути пульт</span>
+            </>
+          )}
+        </button>
+
+        {/* Camera Presets */}
+        <div className="hidden sm:flex items-center gap-1 bg-[#191e1c] p-0.5 rounded border border-white/15">
+          {(
+            [
+              ['firing_pos', 'Позиція'],
+              ['sight', 'Приціл МПМ'],
+              ['follow_shell', 'За міною'],
+              ['target_area', 'Район цілі'],
+            ] as [CameraPreset, string][]
+          ).map(([id, label]) => (
+            <button
+              key={id}
+              type="button"
+              onClick={() => onCameraPresetChange(id)}
+              className={`px-2.5 py-1 text-[11px] font-medium rounded whitespace-nowrap transition-colors ${
+                cameraPreset === id
+                  ? 'bg-[#2a332e] text-[#d99b26]'
+                  : 'text-[#a1aba2] hover:text-[#eef2ee]'
+              }`}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      {!collapsed && (
+        <div className="rounded bg-[#191e1c] border border-white/15 shadow-2xl overflow-hidden">
+          {/* Navigation Tabs + Primary Fire Strip */}
+          <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 bg-[#151917] border-b border-white/10">
+            <div className="flex items-center gap-1 overflow-x-auto" role="tablist">
+              {(
+                [
+                  ['aim', 'Наведення', Sliders],
+                  ['calc', 'Обчислювач', Calculator],
+                  ['adjust', 'Коригування', Crosshair],
+                  ['weather', 'Метео та Ціль', Wind],
+                ] as const
+              ).map(([tabId, label, Icon]) => (
+                <button
+                  key={tabId}
+                  type="button"
+                  role="tab"
+                  aria-selected={activeTab === tabId}
+                  onClick={() => setActiveTab(tabId)}
+                  className={`flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded whitespace-nowrap transition-colors ${
+                    activeTab === tabId
+                      ? 'bg-[#2a332e] text-[#d99b26]'
+                      : 'text-[#a1aba2] hover:text-[#eef2ee]'
+                  }`}
+                >
+                  <Icon className="w-3.5 h-3.5" />
+                  <span>{label}</span>
+                  {tabId === 'adjust' && shots.length > 0 && (
+                    <span className="font-mono-tabular text-[11px] text-[#eef2ee]/80">
+                      ({shots.length})
+                    </span>
+                  )}
+                </button>
+              ))}
+            </div>
+
+            <div className="flex items-center gap-2 shrink-0">
+              {flightState.active && (
+                <span className="text-xs font-mono-tabular text-[#d99b26] whitespace-nowrap">
+                  Політ {flightState.elapsed.toFixed(1)}/{flightState.total.toFixed(1)}с · H{' '}
+                  {flightState.altM}м
+                </span>
+              )}
+
+              <button
+                type="button"
+                data-testid="fire-button"
+                disabled={flightState.active}
+                onClick={onFire}
+                className="flex items-center gap-1.5 px-4 py-1.5 rounded bg-[#dc4a38] hover:bg-[#e85644] disabled:opacity-45 disabled:cursor-not-allowed text-white text-xs font-bold tracking-wide whitespace-nowrap transition-colors"
+              >
+                <Flame className="w-3.5 h-3.5" />
+                <span>{flightState.active ? 'У ПОЛЬОТІ...' : 'ВОГОНЬ'}</span>
+              </button>
+            </div>
+          </div>
+
+          {/* Tab Panels */}
+          <div className="p-3.5 max-h-[260px] overflow-y-auto">
+            {activeTab === 'aim' && (
+              <div className="space-y-3">
+                {/* Charge Selector */}
+                <div>
+                  <div className="flex items-center justify-between text-xs text-[#a1aba2] mb-1.5">
+                    <span>Метальний заряд (120 мм ОФ-843Б)</span>
+                    <span className="font-mono-tabular text-[#eef2ee]">
+                      {CHARGES[settings.charge].name} · {CHARGES[settings.charge].minRange}–
+                      {CHARGES[settings.charge].maxRange} м
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-7 gap-1">
+                    {CHARGES.map((c) => (
+                      <button
+                        key={c.id}
+                        type="button"
+                        onClick={() =>
+                          onSettingsChange({ ...settings, charge: c.id as ChargeIndex })
+                        }
+                        className={`py-1.5 text-xs font-mono-tabular rounded border transition-colors ${
+                          settings.charge === c.id
+                            ? 'bg-[#d99b26] text-[#111413] border-[#d99b26] font-bold'
+                            : 'bg-[#212825] text-[#eef2ee] border-white/10 hover:bg-[#2a332e]'
+                        }`}
+                      >
+                        {c.shortName}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {/* Elevation & Azimuth Controls */}
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                  {/* Elevation (Приціл) */}
+                  <div className="p-2.5 rounded bg-[#151917] border border-white/10">
+                    <div className="flex items-center justify-between mb-1.5">
+                      <label
+                        htmlFor="elev-slider"
+                        className="text-xs font-medium text-[#a1aba2]"
+                      >
+                        Приціл (підвищення)
+                      </label>
+                      <span className="font-mono-tabular text-base font-bold text-[#d99b26]">
+                        {formatMils(settings.elevationMils)} тд{' '}
+                        <span className="text-[11px] font-normal text-[#a1aba2]">
+                          ({milsToDeg(settings.elevationMils).toFixed(1)}°)
+                        </span>
+                      </span>
+                    </div>
+                    <input
+                      id="elev-slider"
+                      type="range"
+                      min={MIN_ELEVATION_MILS}
+                      max={MAX_ELEVATION_MILS}
+                      step={1}
+                      value={settings.elevationMils}
+                      onChange={(e) => updateElevation(Number(e.target.value))}
+                      className="w-full tactical-range mb-2"
+                    />
+                    <div className="flex items-center justify-between gap-1">
+                      {[-25, -5, -1, 1, 5, 25].map((delta) => (
+                        <button
+                          key={delta}
+                          type="button"
+                          onClick={() => updateElevation(settings.elevationMils + delta)}
+                          className="flex-1 py-1 text-[11px] font-mono-tabular rounded bg-[#212825] hover:bg-[#2a332e] text-[#eef2ee] border border-white/10"
+                        >
+                          {delta > 0 ? `+${delta}` : delta}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  {/* Azimuth (Напрямок / Кутомір) */}
+                  <div className="p-2.5 rounded bg-[#151917] border border-white/10">
+                    <div className="flex items-center justify-between mb-1.5">
+                      <label
+                        htmlFor="az-slider"
+                        className="text-xs font-medium text-[#a1aba2]"
+                      >
+                        Напрямок (дирекційний кут)
+                      </label>
+                      <span className="font-mono-tabular text-base font-bold text-[#eef2ee]">
+                        {formatMils(settings.azimuthMils)} тд{' '}
+                        <span className="text-[11px] font-normal text-[#a1aba2]">
+                          ({milsToDeg(settings.azimuthMils).toFixed(1)}°)
+                        </span>
+                      </span>
+                    </div>
+                    <input
+                      id="az-slider"
+                      type="range"
+                      min={0}
+                      max={5999}
+                      step={1}
+                      value={settings.azimuthMils}
+                      onChange={(e) => updateAzimuth(Number(e.target.value))}
+                      className="w-full tactical-range mb-2"
+                    />
+                    <div className="flex items-center justify-between gap-1">
+                      {[-50, -10, -1, 1, 10, 50].map((delta) => (
+                        <button
+                          key={delta}
+                          type="button"
+                          onClick={() => updateAzimuth(settings.azimuthMils + delta)}
+                          className="flex-1 py-1 text-[11px] font-mono-tabular rounded bg-[#212825] hover:bg-[#2a332e] text-[#eef2ee] border border-white/10"
+                        >
+                          {delta > 0 ? `+${delta}` : delta}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+
+                {/* Speed & Trajectory Preview Row */}
+                <div className="flex flex-wrap items-center justify-between gap-3 pt-1 text-xs">
+                  <div className="flex items-center gap-2">
+                    <span className="text-[#a1aba2]">Прискорення часу польоту:</span>
+                    {[1, 2, 5].map((s) => (
+                      <button
+                        key={s}
+                        type="button"
+                        onClick={() => onTimeScaleChange(s)}
+                        className={`px-2 py-0.5 font-mono-tabular rounded border ${
+                          timeScale === s
+                            ? 'bg-[#2a332e] text-[#d99b26] border-[#d99b26]/40'
+                            : 'bg-[#212825] text-[#a1aba2] border-white/10'
+                        }`}
+                      >
+                        {s}x
+                      </button>
+                    ))}
+                  </div>
+
+                  {mode === 'training' && (
+                    <label className="flex items-center gap-2 cursor-pointer text-[#eef2ee]">
+                      <input
+                        type="checkbox"
+                        checked={trajectoryPreview}
+                        onChange={(e) => onToggleTrajectoryPreview(e.target.checked)}
+                        className="accent-[#d99b26]"
+                      />
+                      <span>Показати 3D траєкторію (підказка)</span>
+                    </label>
+                  )}
+                </div>
+              </div>
+            )}
+
+            {activeTab === 'calc' && (
+              <div className="space-y-3 text-xs">
+                {/* Coordinates Header */}
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  <div className="p-2.5 rounded bg-[#151917] border border-white/10">
+                    <div className="text-[#a1aba2]">Вогнева позиція (ОГП)</div>
+                    <div className="font-mono-tabular text-[#eef2ee] font-semibold mt-0.5">
+                      X: {mortarGrid.northX} · Y: {mortarGrid.eastY} · H: {mortarGrid.altH} м
+                    </div>
+                  </div>
+                  <div className="p-2.5 rounded bg-[#151917] border border-white/10">
+                    <div className="text-[#a1aba2]">Ціль (розвіддані БПЛА)</div>
+                    <div className="font-mono-tabular text-[#d99b26] font-semibold mt-0.5">
+                      X: {targetGrid.northX} · Y: {targetGrid.eastY} · H: {targetGrid.altH} м
+                    </div>
+                  </div>
+                </div>
+
+                {/* Topographic + Meteo Breakdown */}
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 font-mono-tabular">
+                  <div className="p-2 rounded bg-[#151917] border border-white/10">
+                    <div className="font-sans text-[11px] text-[#a1aba2]">Топогр. дальність</div>
+                    <div className="text-sm font-bold text-[#eef2ee] mt-0.5">
+                      {breakdown.topoRangeM} м
+                    </div>
+                  </div>
+                  <div className="p-2 rounded bg-[#151917] border border-white/10">
+                    <div className="font-sans text-[11px] text-[#a1aba2]">Топогр. кут α</div>
+                    <div className="text-sm font-bold text-[#eef2ee] mt-0.5">
+                      {formatMils(breakdown.topoAzimuthMils)} тд
+                    </div>
+                  </div>
+                  <div className="p-2 rounded bg-[#151917] border border-white/10">
+                    <div className="font-sans text-[11px] text-[#a1aba2]">Поправка ΔD (метео)</div>
+                    <div className="text-sm font-bold text-[#eef2ee] mt-0.5">
+                      {breakdown.totalRangeCorrectionM >= 0 ? '+' : ''}
+                      {breakdown.totalRangeCorrectionM} м
+                    </div>
+                  </div>
+                  <div className="p-2 rounded bg-[#151917] border border-white/10">
+                    <div className="font-sans text-[11px] text-[#a1aba2]">Поправка на вітер Δα</div>
+                    <div className="text-sm font-bold text-[#eef2ee] mt-0.5">
+                      {breakdown.deltaAzimuthMils >= 0 ? '+' : ''}
+                      {breakdown.deltaAzimuthMils} тд
+                    </div>
+                  </div>
+                </div>
+
+                {/* Detailed Weather Formula Components */}
+                <div className="p-2.5 rounded bg-[#151917] border border-white/10 text-[11px] text-[#a1aba2] flex flex-wrap gap-x-4 gap-y-1 font-mono-tabular">
+                  <span>
+                    ΔD<sub>T</sub>: {breakdown.deltaRangeTempM >= 0 ? '+' : ''}
+                    {breakdown.deltaRangeTempM} м
+                  </span>
+                  <span>
+                    ΔD<sub>P</sub>: {breakdown.deltaRangePressureM >= 0 ? '+' : ''}
+                    {breakdown.deltaRangePressureM} м
+                  </span>
+                  <span>
+                    ΔD<sub>w</sub>: {breakdown.deltaRangeWindM >= 0 ? '+' : ''}
+                    {breakdown.deltaRangeWindM} м (позд. {breakdown.rangeWindMs} м/с)
+                  </span>
+                  <span>
+                    ΔD<sub>H</sub>: {breakdown.deltaRangeAltitudeM >= 0 ? '+' : ''}
+                    {breakdown.deltaRangeAltitudeM} м (ΔH {breakdown.deltaH} м)
+                  </span>
+                  <span>Боковий вітер: {breakdown.crosswindMs} м/с</span>
+                </div>
+
+                {mode === 'training' ? (
+                  <div className="flex flex-wrap items-center justify-between gap-3 p-2.5 rounded bg-[#212825] border border-[#d99b26]/30">
+                    <div>
+                      <div className="text-[#a1aba2]">Розрахункові установки (навчання)</div>
+                      <div className="font-mono-tabular text-sm font-bold text-[#eef2ee] mt-0.5">
+                        {CHARGES[optimalBreakdown.recommendedCharge].shortName} · Приціл{' '}
+                        <span className="text-[#d99b26]">
+                          {formatMils(optimalBreakdown.recommendedElevationMils)}
+                        </span>{' '}
+                        · Напрямок{' '}
+                        <span className="text-[#d99b26]">
+                          {formatMils(optimalBreakdown.computedAzimuthMils)}
+                        </span>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      data-testid="apply-calc-btn"
+                      onClick={() => {
+                        onSettingsChange({
+                          charge: optimalBreakdown.recommendedCharge,
+                          elevationMils: optimalBreakdown.recommendedElevationMils,
+                          azimuthMils: optimalBreakdown.computedAzimuthMils,
+                        });
+                        setActiveTab('aim');
+                      }}
+                      className="px-3.5 py-1.5 rounded bg-[#d99b26] hover:bg-[#e5a832] text-[#111413] font-bold transition-colors"
+                    >
+                      Перенести на міномет
+                    </button>
+                  </div>
+                ) : (
+                  <div className="p-2.5 rounded bg-[#151917] border border-white/10 space-y-2">
+                    <div className="text-[#eef2ee] font-medium">
+                      Контрольна перевірка обчислювача (введіть ваші розрахунки для поточного{' '}
+                      {CHARGES[settings.charge].shortName}):
+                    </div>
+                    <div className="flex flex-wrap items-end gap-2">
+                      <div>
+                        <label
+                          htmlFor="student-elev"
+                          className="block text-[11px] text-[#a1aba2] mb-1"
+                        >
+                          Приціл (тд)
+                        </label>
+                        <input
+                          id="student-elev"
+                          type="text"
+                          placeholder="напр. 10-45"
+                          value={studentElevInput}
+                          onChange={(e) => setStudentElevInput(e.target.value)}
+                          className="w-28 px-2.5 py-1.5 rounded bg-[#111413] border border-white/15 font-mono-tabular text-[#eef2ee]"
+                        />
+                      </div>
+                      <div>
+                        <label
+                          htmlFor="student-az"
+                          className="block text-[11px] text-[#a1aba2] mb-1"
+                        >
+                          Напрямок (тд)
+                        </label>
+                        <input
+                          id="student-az"
+                          type="text"
+                          placeholder="напр. 02-40"
+                          value={studentAzInput}
+                          onChange={(e) => setStudentAzInput(e.target.value)}
+                          className="w-28 px-2.5 py-1.5 rounded bg-[#111413] border border-white/15 font-mono-tabular text-[#eef2ee]"
+                        />
+                      </div>
+                      <button
+                        type="button"
+                        onClick={handleCheckStudentCalc}
+                        className="px-3.5 py-1.5 rounded bg-[#2a332e] hover:bg-[#344039] text-[#d99b26] border border-[#d99b26]/40 font-semibold"
+                      >
+                        Перевірити і навести
+                      </button>
+                    </div>
+                    {checkFeedback && (
+                      <div className="text-xs text-[#eef2ee] pt-1">{checkFeedback}</div>
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {activeTab === 'adjust' && (
+              <div className="space-y-3 text-xs">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  {/* Lateral Correction */}
+                  <div className="p-2.5 rounded bg-[#151917] border border-white/10">
+                    <label
+                      htmlFor="corr-lat"
+                      className="block text-[#a1aba2] mb-1"
+                    >
+                      Коректура по напрямку (м): Вліво (−) / Вправо (+)
+                    </label>
+                    <div className="flex items-center gap-2">
+                      <input
+                        id="corr-lat"
+                        type="number"
+                        step={5}
+                        value={corrLateral}
+                        onChange={(e) => setCorrLateral(Number(e.target.value))}
+                        className="w-24 px-2.5 py-1 rounded bg-[#111413] border border-white/15 font-mono-tabular text-[#eef2ee]"
+                      />
+                      <span className="font-mono-tabular text-[#d99b26]">
+                        {corrLateral === 0
+                          ? '0 м'
+                          : corrLateral > 0
+                          ? `Вправо ${corrLateral} м`
+                          : `Вліво ${Math.abs(corrLateral)} м`}
+                      </span>
+                    </div>
+                  </div>
+
+                  {/* Range Correction */}
+                  <div className="p-2.5 rounded bg-[#151917] border border-white/10">
+                    <label
+                      htmlFor="corr-rng"
+                      className="block text-[#a1aba2] mb-1"
+                    >
+                      Коректура по дальності (м): Менше (−) / Більше (+)
+                    </label>
+                    <div className="flex items-center gap-2">
+                      <input
+                        id="corr-rng"
+                        type="number"
+                        step={5}
+                        value={corrRange}
+                        onChange={(e) => setCorrRange(Number(e.target.value))}
+                        className="w-24 px-2.5 py-1 rounded bg-[#111413] border border-white/15 font-mono-tabular text-[#eef2ee]"
+                      />
+                      <span className="font-mono-tabular text-[#d99b26]">
+                        {corrRange === 0
+                          ? '0 м'
+                          : corrRange > 0
+                          ? `Більше ${corrRange} м`
+                          : `Менше ${Math.abs(corrRange)} м`}
+                      </span>
+                    </div>
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      data-testid="apply-correction-btn"
+                      onClick={handleApplyCorrection}
+                      className="px-3.5 py-1.5 rounded bg-[#d99b26] hover:bg-[#e5a832] text-[#111413] font-bold transition-colors"
+                    >
+                      Застосувати коректуру
+                    </button>
+                    {lastShot && mode === 'training' && (
+                      <button
+                        type="button"
+                        onClick={handleCopyFromDrone}
+                        className="px-3 py-1.5 rounded bg-[#212825] hover:bg-[#2a332e] text-[#eef2ee] border border-white/10"
+                      >
+                        Авто-підставити з БПЛА
+                      </button>
+                    )}
+                  </div>
+
+                  {lastShot && (
+                    <span className="font-mono-tabular text-[#a1aba2]">
+                      Останній розрив: {lastShot.observation.radialDistance} м від цілі
+                    </span>
+                  )}
+                </div>
+
+                {/* Shot Log */}
+                {shots.length > 0 && (
+                  <div className="border-t border-white/10 pt-2">
+                    <table className="w-full text-left border-collapse text-[11px] font-mono-tabular">
+                      <thead>
+                        <tr className="text-[#a1aba2] border-b border-white/10 font-sans">
+                          <th className="py-1 pr-2">№</th>
+                          <th className="py-1 pr-2">Заряд</th>
+                          <th className="py-1 pr-2">Приціл</th>
+                          <th className="py-1 pr-2">Напрямок</th>
+                          <th className="py-1 pr-2">Відхилення (БПЛА)</th>
+                          <th className="py-1 text-right">Результат</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-white/5">
+                        {shots
+                          .slice()
+                          .reverse()
+                          .map((s) => (
+                            <tr key={s.shotNumber}>
+                              <td className="py-1 pr-2 text-[#a1aba2]">{s.shotNumber}</td>
+                              <td className="py-1 pr-2">{CHARGES[s.settings.charge].shortName}</td>
+                              <td className="py-1 pr-2 text-[#d99b26]">
+                                {formatMils(s.settings.elevationMils)}
+                              </td>
+                              <td className="py-1 pr-2">{formatMils(s.settings.azimuthMils)}</td>
+                              <td className="py-1 pr-2">
+                                {s.observation.lateralMeters >= 0
+                                  ? `Пр ${s.observation.lateralMeters}м`
+                                  : `Лв ${Math.abs(s.observation.lateralMeters)}м`}{' '}
+                                ·{' '}
+                                {s.observation.rangeMeters >= 0
+                                  ? `Пер ${s.observation.rangeMeters}м`
+                                  : `Нед ${Math.abs(s.observation.rangeMeters)}м`}
+                              </td>
+                              <td
+                                className={`py-1 text-right font-sans font-semibold ${
+                                  s.observation.status === 'destroyed'
+                                    ? 'text-[#5ea86b]'
+                                    : s.observation.status === 'hit'
+                                    ? 'text-[#d99b26]'
+                                    : 'text-[#dc4a38]'
+                                }`}
+                              >
+                                {s.observation.status === 'destroyed'
+                                  ? 'Знищено'
+                                  : s.observation.status === 'hit'
+                                  ? 'Уражено'
+                                  : `Промах (${s.observation.radialDistance}м)`}
+                              </td>
+                            </tr>
+                          ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {activeTab === 'weather' && (
+              <div className="space-y-3 text-xs">
+                {/* Target Selector */}
+                <div>
+                  <div className="text-[#a1aba2] mb-1.5">Навчальна ціль:</div>
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
+                    {TRAINING_TARGETS.map((t) => (
+                      <button
+                        key={t.id}
+                        type="button"
+                        onClick={() => onTargetChange(t)}
+                        className={`px-2.5 py-1.5 text-left rounded border transition-colors ${
+                          activeTarget.id === t.id
+                            ? 'bg-[#2a332e] border-[#d99b26] text-[#eef2ee]'
+                            : 'bg-[#151917] border-white/10 text-[#a1aba2] hover:text-[#eef2ee]'
+                        }`}
+                      >
+                        <div className="font-semibold truncate">{t.name.split('—')[0]}</div>
+                        <div className="text-[11px] truncate opacity-80">
+                          {t.name.split('—')[1]?.trim()}
+                        </div>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {/* Weather Presets */}
+                <div>
+                  <div className="text-[#a1aba2] mb-1.5">Метеорологічні умови:</div>
+                  <div className="flex flex-wrap gap-1.5 mb-2.5">
+                    {WEATHER_PRESETS.map((wp) => (
+                      <button
+                        key={wp.id}
+                        type="button"
+                        onClick={() => onWeatherChange(wp)}
+                        className={`px-2.5 py-1 rounded border transition-colors ${
+                          weather.id === wp.id
+                            ? 'bg-[#d99b26] text-[#111413] border-[#d99b26] font-semibold'
+                            : 'bg-[#212825] text-[#eef2ee] border-white/10 hover:bg-[#2a332e]'
+                        }`}
+                      >
+                        {wp.name}
+                      </button>
+                    ))}
+                  </div>
+
+                  {/* Live Weather Sliders */}
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 p-2.5 rounded bg-[#151917] border border-white/10">
+                    <div>
+                      <label htmlFor="w-speed" className="block text-[11px] text-[#a1aba2]">
+                        Вітер: <span className="font-mono-tabular text-[#eef2ee]">{weather.windSpeed} м/с</span>
+                      </label>
+                      <input
+                        id="w-speed"
+                        type="range"
+                        min={0}
+                        max={20}
+                        step={1}
+                        value={weather.windSpeed}
+                        onChange={(e) =>
+                          onWeatherChange({
+                            ...weather,
+                            id: 'custom',
+                            name: 'Користувацькі',
+                            windSpeed: Number(e.target.value),
+                          })
+                        }
+                        className="w-full tactical-range mt-1"
+                      />
+                    </div>
+
+                    <div>
+                      <label htmlFor="w-dir" className="flex items-center gap-1 text-[11px] text-[#a1aba2]">
+                        <Compass className="w-3 h-3" />
+                        Звідки: <span className="font-mono-tabular text-[#eef2ee]">{formatMils(weather.windDirMils)}</span>
+                      </label>
+                      <input
+                        id="w-dir"
+                        type="range"
+                        min={0}
+                        max={5900}
+                        step={100}
+                        value={weather.windDirMils}
+                        onChange={(e) =>
+                          onWeatherChange({
+                            ...weather,
+                            id: 'custom',
+                            name: 'Користувацькі',
+                            windDirMils: Number(e.target.value),
+                          })
+                        }
+                        className="w-full tactical-range mt-1"
+                      />
+                    </div>
+
+                    <div>
+                      <label htmlFor="w-temp" className="block text-[11px] text-[#a1aba2]">
+                        Температура: <span className="font-mono-tabular text-[#eef2ee]">{weather.temperatureC}°C</span>
+                      </label>
+                      <input
+                        id="w-temp"
+                        type="range"
+                        min={-25}
+                        max={40}
+                        step={1}
+                        value={weather.temperatureC}
+                        onChange={(e) =>
+                          onWeatherChange({
+                            ...weather,
+                            id: 'custom',
+                            name: 'Користувацькі',
+                            temperatureC: Number(e.target.value),
+                          })
+                        }
+                        className="w-full tactical-range mt-1"
+                      />
+                    </div>
+
+                    <div>
+                      <label htmlFor="w-press" className="block text-[11px] text-[#a1aba2]">
+                        Тиск: <span className="font-mono-tabular text-[#eef2ee]">{weather.pressureMmHg} мм</span>
+                      </label>
+                      <input
+                        id="w-press"
+                        type="range"
+                        min={710}
+                        max={790}
+                        step={2}
+                        value={weather.pressureMmHg}
+                        onChange={(e) =>
+                          onWeatherChange({
+                            ...weather,
+                            id: 'custom',
+                            name: 'Користувацькі',
+                            pressureMmHg: Number(e.target.value),
+                          })
+                        }
+                        className="w-full tactical-range mt-1"
+                      />
+                    </div>
+                  </div>
+                </div>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+    </aside>
+  );
+};

@@ -1,0 +1,95 @@
+import { Vec3 } from './types';
+
+export const MILS_PER_CIRCLE = 6000;
+
+export function normalizeMils(mils: number): number {
+  const m = Math.round(mils) % MILS_PER_CIRCLE;
+  return m < 0 ? m + MILS_PER_CIRCLE : m;
+}
+
+export function normalizeMilsFloat(mils: number): number {
+  const m = mils % MILS_PER_CIRCLE;
+  return m < 0 ? m + MILS_PER_CIRCLE : m;
+}
+
+export function milsToRad(mils: number): number {
+  return (mils / MILS_PER_CIRCLE) * Math.PI * 2;
+}
+
+export function radToMils(rad: number): number {
+  return (rad / (Math.PI * 2)) * MILS_PER_CIRCLE;
+}
+
+export function degToMils(deg: number): number {
+  return (deg / 360) * MILS_PER_CIRCLE;
+}
+
+export function milsToDeg(mils: number): number {
+  return (mils / MILS_PER_CIRCLE) * 360;
+}
+
+/**
+ * Formats artillery mils in standard 60-00 notation: e.g. 1425 -> "14-25", 85 -> "00-85"
+ */
+export function formatMils(mils: number): string {
+  const norm = normalizeMils(mils);
+  const hundreds = Math.floor(norm / 100);
+  const tens = norm % 100;
+  return `${String(hundreds).padStart(2, '0')}-${String(tens).padStart(2, '0')}`;
+}
+
+/**
+ * Parses either "14-25" or "1425" into integer mils. Returns null if invalid.
+ */
+export function parseMils(raw: string): number | null {
+  const cleaned = raw.trim().replace(/\s+/g, '');
+  if (!cleaned) return null;
+  if (/^\d{1,2}-\d{1,2}$/.test(cleaned)) {
+    const [h, t] = cleaned.split('-').map(Number);
+    if (t >= 100) return null;
+    return normalizeMils(h * 100 + t);
+  }
+  if (/^-?\d+(\.\d+)?$/.test(cleaned)) {
+    return normalizeMils(Number(cleaned));
+  }
+  return null;
+}
+
+/**
+ * Computes topographic horizontal distance, azimuth (mils clockwise from North -Z),
+ * and elevation difference deltaH = target.y - origin.y.
+ */
+export function computeTopographicData(origin: Vec3, target: Vec3): {
+  distanceM: number;
+  azimuthMils: number;
+  deltaH: number;
+} {
+  const dx = target.x - origin.x; // East
+  const dz = target.z - origin.z; // South (North is -Z)
+  const distanceM = Math.hypot(dx, dz);
+  // Clockwise from North (-Z): atan2(dx, -dz)
+  let azRad = Math.atan2(dx, -dz);
+  if (azRad < 0) azRad += Math.PI * 2;
+  const azimuthMils = normalizeMilsFloat(radToMils(azRad));
+  const deltaH = target.y - origin.y;
+  return { distanceM, azimuthMils, deltaH };
+}
+
+/**
+ * Converts world coordinates (x=East, z=-North) to standard tactical grid coordinates
+ * where Firing Position is at X_north = 5412000 m, Y_east = 7324000 m.
+ */
+export const GRID_ORIGIN_NORTH = 5412000;
+export const GRID_ORIGIN_EAST = 7324000;
+
+export function worldToTacticalGrid(pos: Vec3): {
+  northX: number;
+  eastY: number;
+  altH: number;
+} {
+  return {
+    northX: Math.round(GRID_ORIGIN_NORTH - pos.z),
+    eastY: Math.round(GRID_ORIGIN_EAST + pos.x),
+    altH: Math.round(pos.y),
+  };
+}
