@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+import { Sky } from 'three/addons/objects/Sky.js';
 import {
   sampleTrajectoryAtTime,
   simulateTrajectory,
@@ -26,19 +27,24 @@ import { mortarAudio } from './audio';
 import { create120mmMortarRig, MortarRig } from './mortarModel';
 import {
   createAmmoCrateTexture,
+  createBarkTexture,
   createCamoNetTexture,
   createContactShadowTexture,
+  createFoliageTexture,
+  createLogTimberTexture,
   createPaintedMetalBump,
+  createPineNeedleTexture,
   createPitEarthTexture,
   createSandbagTextures,
   createShellBodyTexture,
   createStakeTexture,
+  createTarpTexture,
   createTerrainTextures,
   createWoodPlankTexture,
 } from './textures';
+import { createVegetationSystem, VegetationHandle } from './vegetation';
 import {
   create120mmShellMesh,
-  createEnvironmentFoliage,
   createFiringPositionProps,
   createTargetModels,
   createTerrainMesh,
@@ -117,13 +123,19 @@ export class MortarSceneManager {
   private particles: SmokeParticle[] = [];
   private particleCursor = 0;
 
-  // Lighting & fog for EO / FLIR restoration
+  // Lighting, sky & fog for EO / FLIR restoration
+  private sky: Sky;
+  private vegetation: VegetationHandle;
   private sunLight: THREE.DirectionalLight;
+  private rimLight: THREE.DirectionalLight;
   private hemiLight: THREE.HemisphereLight;
   private muzzleFlashLight: THREE.PointLight;
-  private daylightBg = new THREE.Color(0x8fa6b5);
+  private daylightBg = new THREE.Color(0x9fb5c2);
   private flirBg = new THREE.Color(0x101413);
   private fog: THREE.FogExp2;
+  private windSpeedMs = 4;
+  private windDirMils = 1500;
+  private simTimeSec = 0;
 
   // State
   private targetMortarElevRad = sightElevToRad(700);
@@ -188,7 +200,7 @@ export class MortarSceneManager {
     });
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.05;
+    this.renderer.toneMappingExposure = 1.06;
     this.renderer.setPixelRatio(
       this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio, 2)
     );
@@ -198,39 +210,66 @@ export class MortarSceneManager {
     this.renderer.setSize(container.clientWidth || 1280, container.clientHeight || 720);
     container.appendChild(this.renderer.domElement);
 
+    this.renderer.domElement.addEventListener('webglcontextlost', this.onContextLost);
+    this.renderer.domElement.addEventListener('webglcontextrestored', this.onContextRestored);
+
     this.scene = new THREE.Scene();
     this.scene.background = this.daylightBg.clone();
-    this.fog = new THREE.FogExp2(0x8fa6b5, 0.00022);
+    this.fog = new THREE.FogExp2(0xa4b8c4, 0.00038);
     this.scene.fog = this.fog;
+
+    // Procedural Daylight Sky Dome (golden late-afternoon illumination)
+    this.sky = new Sky();
+    this.sky.scale.setScalar(12000);
+    const skyUniforms = this.sky.material.uniforms;
+    skyUniforms['turbidity'].value = 3.1;
+    skyUniforms['rayleigh'].value = 1.85;
+    skyUniforms['mieCoefficient'].value = 0.004;
+    skyUniforms['mieDirectionalG'].value = 0.84;
+    const sunVec = new THREE.Vector3();
+    const phi = THREE.MathUtils.degToRad(90 - 17); // 17 deg golden late-afternoon elevation
+    const theta = THREE.MathUtils.degToRad(142);
+    sunVec.setFromSphericalCoords(1, phi, theta);
+    skyUniforms['sunPosition'].value.copy(sunVec);
+    this.scene.add(this.sky);
 
     // Mandatory studio environment reflection map on every device
     const pmrem = new THREE.PMREMGenerator(this.renderer);
     this.scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
     pmrem.dispose();
 
-    // Warm sun key light + cool sky/ground fill
-    this.sunLight = new THREE.DirectionalLight(0xfff1d6, 2.1);
-    this.sunLight.position.set(160, 240, 110);
+    // Warm sun key light synced to Sky sun vector + cool sky/ground hemisphere + rim light
+    this.sunLight = new THREE.DirectionalLight(0xffe6bc, 2.3);
+    this.sunLight.position.copy(sunVec).multiplyScalar(280);
     this.sunLight.castShadow = !this.isSoftwareGl;
-    this.sunLight.shadow.mapSize.set(1024, 1024);
+    this.sunLight.shadow.mapSize.set(2048, 2048);
     this.sunLight.shadow.camera.near = 20;
     this.sunLight.shadow.camera.far = 520;
-    const d = 18;
+    const d = 24;
     this.sunLight.shadow.camera.left = -d;
     this.sunLight.shadow.camera.right = d;
     this.sunLight.shadow.camera.top = d;
     this.sunLight.shadow.camera.bottom = -d;
-    this.sunLight.shadow.bias = -0.0005;
+    this.sunLight.shadow.bias = -0.00045;
     this.sunLight.shadow.normalBias = 0.02;
     this.scene.add(this.sunLight);
 
-    this.hemiLight = new THREE.HemisphereLight(0x9bc0d9, 0x4b4636, 0.85);
+    this.rimLight = new THREE.DirectionalLight(0x9ec0e6, 0.55);
+    this.rimLight.position.set(-sunVec.x * 160, 95, -sunVec.z * 160);
+    this.scene.add(this.rimLight);
+
+    this.hemiLight = new THREE.HemisphereLight(0xa3c6df, 0x4c4632, 0.88);
     this.scene.add(this.hemiLight);
 
     const maxAniso = this.renderer.capabilities.getMaxAnisotropy();
     const { map: terrainMap, bumpMap: terrainBump } = createTerrainTextures(maxAniso);
     const { map: pitEarthMap, bumpMap: pitEarthBump } = createPitEarthTexture(maxAniso);
     const { map: sandbagMap, bumpMap: sandbagBump } = createSandbagTextures(maxAniso);
+    const { map: logMap, bumpMap: logBump } = createLogTimberTexture(maxAniso);
+    const { map: barkTex, bumpMap: barkBump } = createBarkTexture(maxAniso);
+    const foliageTex = createFoliageTexture(maxAniso);
+    const pineNeedleTex = createPineNeedleTexture(maxAniso);
+    const tarpMap = createTarpTexture(maxAniso);
     const woodPlankMap = createWoodPlankTexture(maxAniso);
     const ammoCrateMap = createAmmoCrateTexture(maxAniso);
     const shellBodyMap = createShellBodyTexture(maxAniso);
@@ -263,6 +302,9 @@ export class MortarSceneManager {
       sandbagMap,
       sandbagBump,
       woodPlankMap,
+      logMap,
+      logBump,
+      tarpMap,
       ammoCrateMap,
       shellBodyMap,
       camoNetMap,
@@ -271,11 +313,20 @@ export class MortarSceneManager {
     });
     this.scene.add(pitProps);
 
-    // Targets & foliage
+    // Targets & high-detail instanced steppe vegetation (grass, stalks, pines, oaks, shrubs, boulders)
     const { group: targetsGroup, heatMeshes } = createTargetModels(targets);
     this.heatMeshes = heatMeshes;
     this.scene.add(targetsGroup);
-    this.scene.add(createEnvironmentFoliage());
+
+    this.vegetation = createVegetationSystem(
+      barkTex,
+      barkBump,
+      foliageTex,
+      pineNeedleTex,
+      targets
+    );
+    this.vegetation.updateWind(0, this.windSpeedMs, this.windDirMils);
+    this.scene.add(this.vegetation.group);
 
     // Shell & Trajectory line
     this.shellMesh = create120mmShellMesh(shellBodyMap, 1.45, false);
@@ -501,6 +552,12 @@ export class MortarSceneManager {
     this.targetMortarAzRad = milsToRad(settings.azimuthMils);
     this.targetMortarGonRad = milsToRad(settings.goniometerMils);
 
+    if (weather) {
+      this.windSpeedMs = weather.windSpeed;
+      this.windDirMils = weather.windDirMils;
+      this.vegetation.updateWind(this.simTimeSec, this.windSpeedMs, this.windDirMils);
+    }
+
     if (this.cameraPreset === 'sight') {
       this.setCameraPreset('sight');
     }
@@ -524,7 +581,13 @@ export class MortarSceneManager {
   }
 
   public updateTrajectoryPreview(settings: MortarSettings, weather: WeatherState): void {
-    if (!this.showTrajectoryPreview) return;
+    this.windSpeedMs = weather.windSpeed;
+    this.windDirMils = weather.windDirMils;
+    this.vegetation.updateWind(this.simTimeSec, this.windSpeedMs, this.windDirMils);
+    if (!this.showTrajectoryPreview) {
+      this.requestRender();
+      return;
+    }
     const sim = simulateTrajectory(settings, weather, { sampleIntervalSec: 0.35, dt: 0.06 });
     const pts = sim.points.map((p) => new THREE.Vector3(p.x, p.y, p.z));
     this.trajectoryLine.geometry.dispose();
@@ -565,22 +628,22 @@ export class MortarSceneManager {
     const r = Math.hypot(x, z);
     const gY = groundHeightAt(x, z);
     const baseY = groundHeightAt(0, 0);
-    if (r >= 2.75 && r <= 5.5) {
+    if (r >= 2.68 && r <= 5.65) {
       const ang = Math.atan2(x, z); // 0 = South (+Z) pit entrance
       if (Math.abs(ang) > 0.56) {
-        // Smoothly match bermProfile (peak ~0.64m at r=3.65m, tapering to 0 at 2.75m and 5.5m)
+        // Smoothly clear organic earthen berm + 3-course sandbags (peak ~0.98m at r=3.15m)
         let bermLift = 0;
-        if (r < 3.65) {
-          const t = (r - 2.75) / (3.65 - 2.75);
-          bermLift = 0.66 * Math.sin((t * Math.PI) / 2);
+        if (r < 3.25) {
+          const t = (r - 2.68) / (3.25 - 2.68);
+          bermLift = 1.02 * Math.sin((t * Math.PI) / 2);
         } else {
-          const t = (r - 3.65) / (5.5 - 3.65);
-          bermLift = 0.66 * Math.cos((t * Math.PI) / 2);
+          const t = (r - 3.25) / (5.65 - 3.25);
+          bermLift = 1.02 * Math.cos((t * Math.PI) / 2);
         }
         return Math.max(gY, baseY + bermLift) + 0.14;
       }
     }
-    return gY + 0.15;
+    return gY + 0.16;
   }
 
   private createLabelSprite(
@@ -998,6 +1061,9 @@ export class MortarSceneManager {
   };
 
   private stepSimulation(dt: number): void {
+    this.simTimeSec += dt;
+    this.vegetation.updateWind(this.simTimeSec, this.windSpeedMs, this.windDirMils);
+
     // Smooth mortar aiming articulation
     this.currentMortarElevRad = THREE.MathUtils.damp(
       this.currentMortarElevRad,
@@ -1169,10 +1235,13 @@ export class MortarSceneManager {
 
           const isFlir = this.droneVisionMode === 'flir';
           if (isFlir) {
+            this.sky.visible = false;
+            this.vegetation.setFlirMode(true);
             this.scene.background = this.flirBg;
             this.fog.color.copy(this.flirBg);
             this.terrainMat.color.setHex(0x3a403f);
             this.sunLight.intensity = 0.9;
+            this.rimLight.intensity = 0.2;
             this.hemiLight.intensity = 0.4;
             for (const m of this.heatMeshes) {
               const mat = m.material as THREE.MeshStandardMaterial;
@@ -1189,11 +1258,14 @@ export class MortarSceneManager {
           this.renderer.setScissorTest(false);
 
           if (isFlir) {
+            this.sky.visible = true;
+            this.vegetation.setFlirMode(false);
             this.scene.background = this.daylightBg;
-            this.fog.color.copy(this.daylightBg);
+            this.fog.color.setHex(0xa4b8c4);
             this.terrainMat.color.setHex(0xffffff);
-            this.sunLight.intensity = 2.1;
-            this.hemiLight.intensity = 0.85;
+            this.sunLight.intensity = 2.25;
+            this.rimLight.intensity = 0.55;
+            this.hemiLight.intensity = 0.88;
             for (const m of this.heatMeshes) {
               const mat = m.material as THREE.MeshStandardMaterial;
               mat.emissive.setHex(0x000000);
@@ -1256,6 +1328,17 @@ export class MortarSceneManager {
     this.requestRender();
   };
 
+  private onContextLost = (e: Event): void => {
+    e.preventDefault();
+    cancelAnimationFrame(this.frameId);
+    clearTimeout(this.frameId);
+    this.frameId = 0;
+  };
+
+  private onContextRestored = (): void => {
+    this.requestRender();
+  };
+
   public dispose(): void {
     this.disposed = true;
     cancelAnimationFrame(this.frameId);
@@ -1263,7 +1346,12 @@ export class MortarSceneManager {
     window.removeEventListener('resize', this.handleResize);
     window.removeEventListener('pointermove', this.onDronePointerMove);
     window.removeEventListener('pointerup', this.onDronePointerUp);
+    this.renderer.domElement.removeEventListener('webglcontextlost', this.onContextLost);
+    this.renderer.domElement.removeEventListener('webglcontextrestored', this.onContextRestored);
     this.attachDroneViewport(null);
+    this.vegetation.dispose();
+    this.sky.geometry.dispose();
+    this.sky.material.dispose();
     this.controls.dispose();
     this.renderer.dispose();
     if (this.renderer.domElement.parentNode === this.container) {

@@ -8,6 +8,9 @@ export interface FiringPositionTextures {
   sandbagMap: THREE.CanvasTexture;
   sandbagBump: THREE.CanvasTexture;
   woodPlankMap: THREE.CanvasTexture;
+  logMap: THREE.CanvasTexture;
+  logBump: THREE.CanvasTexture;
+  tarpMap: THREE.CanvasTexture;
   ammoCrateMap: THREE.CanvasTexture;
   shellBodyMap: THREE.CanvasTexture;
   camoNetMap: THREE.CanvasTexture;
@@ -15,8 +18,16 @@ export interface FiringPositionTextures {
   contactShadowTex: THREE.CanvasTexture;
 }
 
+function createRng(seedInit: number) {
+  let seed = seedInit;
+  return () => {
+    seed = (seed * 1664525 + 1013904223) % 4294967296;
+    return seed / 4294967296;
+  };
+}
+
 /**
- * Builds the continuous 6400m x 6400m rolling steppe terrain mesh centered over the firing corridor.
+ * Builds the continuous 6400m x 6400m rolling steppe terrain mesh with biome vertex shading.
  */
 export function createTerrainMesh(
   terrainMap: THREE.CanvasTexture,
@@ -24,7 +35,7 @@ export function createTerrainMesh(
 ): { mesh: THREE.Mesh; material: THREE.MeshStandardMaterial } {
   const width = 6400;
   const depth = 6400;
-  const segs = 144;
+  const segs = 200;
   const geo = new THREE.PlaneGeometry(width, depth, segs, segs);
   geo.rotateX(-Math.PI / 2);
   geo.translate(0, 0, -1400);
@@ -37,12 +48,48 @@ export function createTerrainMesh(
   }
   geo.computeVertexNormals();
 
+  // Biome vertex color tinting (soil near pit/track, lush valley olive, ochre hilltop ridges)
+  const norm = geo.attributes.normal;
+  const colors = new Float32Array(pos.count * 3);
+  const col = new THREE.Color();
+  for (let i = 0; i < pos.count; i++) {
+    const x = pos.getX(i);
+    const y = pos.getY(i);
+    const z = pos.getZ(i);
+    const ny = norm.getY(i);
+    const dist = Math.hypot(x, z);
+
+    // Base neutral white multiplier for map texture
+    col.setRGB(0.96, 0.98, 0.92);
+
+    // Sun-warmed dry steppe grass on higher elevations & steep ridges
+    const ridgeFactor = THREE.MathUtils.clamp((y - 122) / 26, 0, 1);
+    const slopeFactor = THREE.MathUtils.clamp((0.975 - ny) * 14, 0, 1);
+    col.lerp(new THREE.Color(0xb6a97c), Math.max(ridgeFactor * 0.45, slopeFactor * 0.55));
+
+    // Cooler deeper olive-green in low valleys
+    const valleyFactor = THREE.MathUtils.clamp((116 - y) / 20, 0, 1);
+    col.lerp(new THREE.Color(0x7c8f5c), valleyFactor * 0.42);
+
+    // Compacted earth apron immediately around firing pit
+    if (dist < 16) {
+      const pitBlend = 1 - THREE.MathUtils.smoothstep(dist, 5, 16);
+      col.lerp(new THREE.Color(0x9b8f74), pitBlend * 0.55);
+    }
+
+    colors[i * 3] = col.r;
+    colors[i * 3 + 1] = col.g;
+    colors[i * 3 + 2] = col.b;
+  }
+  geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+
   const material = new THREE.MeshStandardMaterial({
     color: 0xffffff,
     map: terrainMap,
     bumpMap,
-    bumpScale: 0.45,
-    roughness: 0.92,
+    bumpScale: 0.65,
+    vertexColors: true,
+    roughness: 0.93,
     metalness: 0.02,
   });
 
@@ -53,12 +100,7 @@ export function createTerrainMesh(
 }
 
 /**
- * Builds an authentic, high-detail 120mm ОФ-843Б fin-stabilized mortar shell:
- * - Cast-iron teardrop warhead with yellow HE band, stencil ring, and bourrelet grooves
- * - Machined M-12 / ГВМЗ-7 stepped aluminum & brass nose fuze
- * - Perforated steel tail boom with primer base
- * - 3 stacked annular propellant charge increments
- * - 8 swept trapezoidal stamped-steel stabilizer fins
+ * Builds an authentic, high-detail 120mm ОФ-843Б fin-stabilized mortar shell.
  */
 export function create120mmShellMesh(
   shellBodyMap: THREE.CanvasTexture,
@@ -95,7 +137,6 @@ export function create120mmShellMesh(
     metalness: 0.02,
   });
 
-  // 1. Primary ignition primer cap at base of tail boom
   const primerBase = new THREE.Mesh(
     new THREE.CylinderGeometry(0.02, 0.02, 0.022, 14),
     brassMat
@@ -104,7 +145,6 @@ export function create120mmShellMesh(
   primerBase.castShadow = true;
   shell.add(primerBase);
 
-  // 2. Perforated steel tail boom tube (y = 0.02 .. 0.23)
   const tailTube = new THREE.Mesh(
     new THREE.CylinderGeometry(0.017, 0.0185, 0.21, 14),
     gunmetalMat
@@ -113,7 +153,6 @@ export function create120mmShellMesh(
   tailTube.castShadow = true;
   shell.add(tailTube);
 
-  // Gas vent hole rings along tail boom
   for (const vy of [0.145, 0.175, 0.205]) {
     const ventCollar = new THREE.Mesh(
       new THREE.TorusGeometry(0.018, 0.0022, 6, 14),
@@ -124,7 +163,6 @@ export function create120mmShellMesh(
     shell.add(ventCollar);
   }
 
-  // 3. 3 Stacked annular propellant charge increment bags (порохові заряди)
   for (let c = 0; c < 3; c++) {
     const bag = new THREE.Mesh(
       new THREE.TorusGeometry(0.028, 0.0095, 8, 16),
@@ -136,7 +174,6 @@ export function create120mmShellMesh(
     shell.add(bag);
   }
 
-  // 4. 8 Swept trapezoidal stamped-steel stabilizer fins
   const finShape = new THREE.Shape();
   finShape.moveTo(0.016, 0.01);
   finShape.lineTo(0.059, 0.025);
@@ -160,7 +197,6 @@ export function create120mmShellMesh(
     shell.add(fin);
   }
 
-  // 5. Cast-iron streamlined 120mm ОФ-843Б warhead (11 evenly indexed points -> UV v=0..1)
   const pts = [
     new THREE.Vector2(0.0185, 0.22),
     new THREE.Vector2(0.036, 0.26),
@@ -180,7 +216,6 @@ export function create120mmShellMesh(
   warhead.receiveShadow = true;
   shell.add(warhead);
 
-  // 6. Precision-machined bourrelet steel edges
   for (const by of [0.39, 0.445]) {
     const ring = new THREE.Mesh(
       new THREE.TorusGeometry(0.0604, 0.002, 6, 20),
@@ -191,7 +226,6 @@ export function create120mmShellMesh(
     shell.add(ring);
   }
 
-  // 7. Brass threaded fuze adapter collar
   const fuzeCollar = new THREE.Mesh(
     new THREE.CylinderGeometry(0.024, 0.0265, 0.024, 16),
     brassMat
@@ -200,7 +234,6 @@ export function create120mmShellMesh(
   fuzeCollar.castShadow = true;
   shell.add(fuzeCollar);
 
-  // 8. M-12 / ГВМЗ-7 stepped nose fuze & striker tip
   const fuzeBody = new THREE.Mesh(
     new THREE.CylinderGeometry(0.013, 0.023, 0.052, 16),
     steelMat
@@ -222,28 +255,163 @@ export function create120mmShellMesh(
 }
 
 /**
- * Builds the prepared 120mm Mortar Firing Position (ОГП):
- * - Dug-out pit floor & sculpted U-shaped earthen berm parapet
- * - Timber duckboard crew planks around baseplate
- * - 3 staggered courses of rounded burlap sandbags
- * - Opened & closed 120mm ОФ-843Б ammo crates with 1:1 realistic shells inside
- * - Ready-to-fire upright shell rack right beside the loader
- * - Overhead flank camouflage net canopy on timber posts
- * - PAB-2M aiming circle (Бусоль) on tripod, entrenching shovel, & 2 aiming stakes
+ * Sculpted pinched-corner pillow geometry for realistic stacked burlap sandbags.
+ */
+function createPinchedSandbagGeometry(): THREE.BufferGeometry {
+  const geo = new THREE.BoxGeometry(0.64, 0.19, 0.34, 8, 4, 5);
+  const pos = geo.attributes.position;
+  for (let i = 0; i < pos.count; i++) {
+    let x = pos.getX(i);
+    let y = pos.getY(i);
+    let z = pos.getZ(i);
+
+    const nx = x / 0.32; // -1..1
+    const ny = y / 0.095; // -1..1
+    const nz = z / 0.17; // -1..1
+
+    // Round off pillow crown & bottom bulge
+    const dome = Math.max(0, 1 - nx * nx * 0.45 - nz * nz * 0.35);
+    if (ny > 0) {
+      y *= 0.65 + 0.5 * dome;
+    } else {
+      y *= 0.85 + 0.15 * dome;
+    }
+
+    // Pinch stitched ends (nx -> ±1) & gather cloth corners slightly
+    const endPinch = Math.pow(Math.abs(nx), 2.4);
+    y *= 1 - endPinch * 0.45;
+    z *= 1 - endPinch * 0.24;
+    // Slight middle sag
+    x *= 1 + (1 - Math.abs(nx)) * 0.04;
+
+    pos.setXYZ(i, x, y, z);
+  }
+  geo.computeVertexNormals();
+  return geo;
+}
+
+/**
+ * Builds an organic U-shaped earthen berm parapet with vertex-colored soil-to-sod transition.
+ */
+function createOrganicBermMesh(
+  pitEarthBump: THREE.CanvasTexture
+): THREE.Mesh {
+  // Angular span leaves South (+Z, angle = PI/2 in atan2(z, x) / Lathe) open as crew entrance
+  // Let's build explicit polar grid so we get crisp vertex colors & organic displacement
+  const angularSteps = 56;
+  const profilePts: [number, number][] = [
+    [2.68, 0.0],
+    [2.82, 0.46],
+    [3.12, 0.56],
+    [3.58, 0.62],
+    [4.18, 0.44],
+    [4.85, 0.18],
+    [5.65, 0.0],
+  ];
+  const radialSteps = profilePts.length;
+  const startAng = Math.PI * 0.69; // South-West edge of entrance
+  const sweepAng = Math.PI * 1.62; // wraps West -> North -> East -> South-East
+
+  const positions: number[] = [];
+  const uvs: number[] = [];
+  const colors: number[] = [];
+  const indices: number[] = [];
+
+  const soilCol = new THREE.Color(0x5b4d38);
+  const crestCol = new THREE.Color(0x63553e);
+  const sodCol = new THREE.Color(0x4d5837);
+  const c = new THREE.Color();
+
+  for (let a = 0; a <= angularSteps; a++) {
+    const u = a / angularSteps;
+    const theta = startAng + u * sweepAng;
+    // Taper berm smoothly down to ground level at the two South entrance ends
+    const endTaper = Math.sin(Math.min(1, Math.min(u, 1 - u) * 7.5) * (Math.PI / 2));
+
+    for (let p = 0; p < radialSteps; p++) {
+      const [baseR, baseH] = profilePts[p];
+      const noise =
+        Math.sin(theta * 7 + p * 1.3) * 0.06 +
+        Math.cos(theta * 13 - p * 0.8) * 0.035;
+      const r = baseR + (p === 0 || p === radialSteps - 1 ? 0 : noise * 0.7);
+      const h =
+        baseH === 0
+          ? 0
+          : Math.max(0.02, (baseH + noise * 0.45) * endTaper);
+
+      const x = Math.cos(theta) * r;
+      const z = Math.sin(theta) * r;
+      positions.push(x, h, z);
+      uvs.push(u * 8, p / (radialSteps - 1));
+
+      if (p <= 2) {
+        c.copy(soilCol).lerp(crestCol, p / 2);
+      } else {
+        c.copy(crestCol).lerp(sodCol, (p - 2) / (radialSteps - 3));
+      }
+      colors.push(c.r, c.g, c.b);
+    }
+  }
+
+  for (let a = 0; a < angularSteps; a++) {
+    for (let p = 0; p < radialSteps - 1; p++) {
+      const i0 = a * radialSteps + p;
+      const i1 = (a + 1) * radialSteps + p;
+      const i2 = i0 + 1;
+      const i3 = i1 + 1;
+      indices.push(i0, i2, i1);
+      indices.push(i1, i2, i3);
+    }
+  }
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+  geo.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
+  geo.setIndex(indices);
+  geo.computeVertexNormals();
+
+  const mat = new THREE.MeshStandardMaterial({
+    color: 0xffffff,
+    vertexColors: true,
+    bumpMap: pitEarthBump,
+    bumpScale: 0.16,
+    roughness: 0.96,
+    metalness: 0.0,
+    side: THREE.DoubleSide,
+  });
+
+  const mesh = new THREE.Mesh(geo, mat);
+  mesh.receiveShadow = true;
+  mesh.castShadow = true;
+  return mesh;
+}
+
+/**
+ * Builds the fortified 120mm Mortar Firing Position (ОГП):
+ * - Compacted dugout dirt floor with South entry path & wheel/boot tracks
+ * - Organic sculpted U-shaped earthen berm with soil-to-sod transition
+ * - Timber log & vertical-stake trench revetment walls lining the pit interior
+ * - 3 staggered courses of pinched burlap sandbags on parapet crest
+ * - Dug-in covered ammunition bunker niche with roof logs, tarp, sandbags & crates
+ * - Crew duckboards, open/closed 120mm ОФ-843Б crates, ready rack, charge canisters, bore ramrod, field phone
+ * - Guy-roped woodland camouflage net canopy on rough-bark poles
+ * - PAB-2M aiming circle (Бусоль) on tripod + carrying case + 2 aiming stakes
  */
 export function createFiringPositionProps(tex: FiringPositionTextures): THREE.Group {
   const group = new THREE.Group();
   const baseY = groundHeightAt(0, 0);
   group.position.set(0, baseY, 0);
+  const rand = createRng(773);
 
-  // 1. Compacted dug-out pit floor
+  // 1. Compacted dug-out pit floor + South crew trail
   const pitFloor = new THREE.Mesh(
-    new THREE.CircleGeometry(6.6, 40),
+    new THREE.CircleGeometry(6.8, 48),
     new THREE.MeshStandardMaterial({
       color: 0xffffff,
       map: tex.pitEarthMap,
       bumpMap: tex.pitEarthBump,
-      bumpScale: 0.08,
+      bumpScale: 0.1,
       roughness: 0.96,
       metalness: 0.0,
     })
@@ -253,123 +421,40 @@ export function createFiringPositionProps(tex: FiringPositionTextures): THREE.Gr
   pitFloor.receiveShadow = true;
   group.add(pitFloor);
 
-  // 2. Sculpted U-shaped outer earthen berm parapet (breech entrance open at South +Z)
-  const bermProfile = [
-    new THREE.Vector2(2.85, 0.0),
-    new THREE.Vector2(3.15, 0.34),
-    new THREE.Vector2(3.65, 0.56),
-    new THREE.Vector2(4.35, 0.42),
-    new THREE.Vector2(5.45, 0.0),
-  ];
-  const bermGeo = new THREE.LatheGeometry(bermProfile, 36, Math.PI * 0.68, Math.PI * 1.64);
-  const bermMat = new THREE.MeshStandardMaterial({
-    color: 0x61553d,
-    bumpMap: tex.pitEarthBump,
-    bumpScale: 0.14,
-    roughness: 0.97,
-    metalness: 0.0,
-  });
-  const berm = new THREE.Mesh(bermGeo, bermMat);
-  berm.receiveShadow = true;
-  berm.castShadow = true;
-  group.add(berm);
+  // Subtle compacted dirt path extending South (+Z) from entrance
+  const entryPath = new THREE.Mesh(
+    new THREE.PlaneGeometry(2.4, 9.5),
+    new THREE.MeshStandardMaterial({
+      color: 0x62563f,
+      bumpMap: tex.pitEarthBump,
+      bumpScale: 0.06,
+      transparent: true,
+      opacity: 0.65,
+      roughness: 0.96,
+    })
+  );
+  entryPath.rotation.x = -Math.PI / 2;
+  entryPath.position.set(0, 0.022, 8.2);
+  entryPath.receiveShadow = true;
+  group.add(entryPath);
 
-  // 3. Timber Duckboard Crew Floor Planks flanking the mortar baseplate
+  // 2. Sculpted Organic Earthen Berm Parapet
+  group.add(createOrganicBermMesh(tex.pitEarthBump));
+
+  // 3. Timber Log Trench Revetment Walls (Обшивка окопу) & Vertical Stakes
+  const logMat = new THREE.MeshStandardMaterial({
+    color: 0xffffff,
+    map: tex.logMap,
+    bumpMap: tex.logBump,
+    bumpScale: 0.06,
+    roughness: 0.92,
+    metalness: 0.02,
+  });
   const woodMat = new THREE.MeshStandardMaterial({
     color: 0xffffff,
     map: tex.woodPlankMap,
     roughness: 0.88,
     metalness: 0.03,
-  });
-  for (const [dx, dz, rotY] of [
-    [-1.18, 0.55, 0.12],
-    [1.15, 0.58, -0.14],
-    [0.0, 1.38, Math.PI / 2],
-  ] as [number, number, number][]) {
-    const board = new THREE.Mesh(new THREE.BoxGeometry(0.85, 0.045, 1.45), woodMat);
-    board.position.set(dx, 0.045, dz);
-    board.rotation.y = rotY;
-    board.receiveShadow = true;
-    board.castShadow = true;
-    group.add(board);
-  }
-
-  // Soft contact shadow directly under mortar baseplate
-  const shadowDisc = new THREE.Mesh(
-    new THREE.PlaneGeometry(2.6, 2.6),
-    new THREE.MeshBasicMaterial({
-      map: tex.contactShadowTex,
-      transparent: true,
-      opacity: 0.52,
-      depthWrite: false,
-    })
-  );
-  shadowDisc.rotation.x = -Math.PI / 2;
-  shadowDisc.position.y = 0.042;
-  group.add(shadowDisc);
-
-  // 4. 3-Course Rounded Burlap Sandbag Revetment (InstancedMesh)
-  const bagGeo = new THREE.SphereGeometry(0.5, 10, 8);
-  bagGeo.scale(0.66, 0.23, 0.38);
-  const bagMat = new THREE.MeshStandardMaterial({
-    color: 0xffffff,
-    map: tex.sandbagMap,
-    bumpMap: tex.sandbagBump,
-    bumpScale: 0.04,
-    roughness: 0.95,
-    metalness: 0.0,
-  });
-
-  const layers = 3;
-  const countInLayer = 22;
-  const bagCount = layers * countInLayer;
-  const bags = new THREE.InstancedMesh(bagGeo, bagMat, bagCount);
-  bags.castShadow = true;
-  bags.receiveShadow = true;
-
-  const dummy = new THREE.Object3D();
-  const bagColor = new THREE.Color();
-  let seed = 773;
-  const rand = () => {
-    seed = (seed * 1664525 + 1013904223) % 4294967296;
-    return seed / 4294967296;
-  };
-
-  let idx = 0;
-  for (let layer = 0; layer < layers; layer++) {
-    const stagger = (layer % 2) * 0.038;
-    for (let i = 0; i < countInLayer; i++) {
-      const angle = (i / countInLayer) * Math.PI * 1.62 + Math.PI * 0.69 + stagger;
-      const radius = 3.04 + (layer % 2) * 0.06;
-      dummy.position.set(
-        Math.cos(angle) * radius,
-        0.11 + layer * 0.19,
-        Math.sin(angle) * radius
-      );
-      dummy.rotation.set(
-        (rand() - 0.5) * 0.05,
-        -angle + Math.PI / 2,
-        (rand() - 0.5) * 0.06
-      );
-      const s = 0.94 + rand() * 0.14;
-      dummy.scale.set(s, 0.92 + rand() * 0.12, s);
-      dummy.updateMatrix();
-      bags.setMatrixAt(idx, dummy.matrix);
-
-      bagColor.setRGB(0.9 + rand() * 0.12, 0.88 + rand() * 0.1, 0.85 + rand() * 0.1);
-      bags.setColorAt(idx, bagColor);
-      idx++;
-    }
-  }
-  bags.computeBoundingSphere();
-  group.add(bags);
-
-  // 5. Military 120mm Stenciled Ammo Crates + Open Crate with Realistic Shells Inside
-  const crateMat = new THREE.MeshStandardMaterial({
-    color: 0xffffff,
-    map: tex.ammoCrateMap,
-    roughness: 0.82,
-    metalness: 0.06,
   });
   const ironMat = new THREE.MeshStandardMaterial({
     color: 0x262925,
@@ -377,29 +462,239 @@ export function createFiringPositionProps(tex: FiringPositionTextures): THREE.Gr
     metalness: 0.72,
   });
 
-  // Closed stacked crates on right side
-  for (let c = 0; c < 2; c++) {
-    const crate = new THREE.Group();
-    const box = new THREE.Mesh(new THREE.BoxGeometry(0.92, 0.32, 0.44), crateMat);
-    box.position.y = 0.16;
-    box.castShadow = true;
-    box.receiveShadow = true;
-    crate.add(box);
+  const segCount = 16;
+  const startRevAng = Math.PI * 0.72;
+  const sweepRevAng = Math.PI * 1.38;
+  const revRadius = 2.75;
+  const postGeo = new THREE.CylinderGeometry(0.042, 0.05, 0.64, 8);
+  const stakePosts = new THREE.InstancedMesh(postGeo, logMat, segCount + 1);
+  stakePosts.castShadow = true;
+  stakePosts.receiveShadow = true;
 
-    for (const sx of [-0.34, 0.34]) {
-      const strap = new THREE.Mesh(new THREE.BoxGeometry(0.035, 0.33, 0.45), ironMat);
-      strap.position.set(sx, 0.16, 0);
-      crate.add(strap);
+  const beamGeo = new THREE.CylinderGeometry(0.062, 0.068, 0.92, 8);
+  beamGeo.rotateZ(Math.PI / 2);
+  const logRows = 3;
+  const wallLogs = new THREE.InstancedMesh(beamGeo, logMat, segCount * logRows);
+  wallLogs.castShadow = true;
+  wallLogs.receiveShadow = true;
+
+  const dummy = new THREE.Object3D();
+  const logTint = new THREE.Color();
+  for (let i = 0; i <= segCount; i++) {
+    const a = startRevAng + (i / segCount) * sweepRevAng;
+    dummy.position.set(Math.cos(a) * (revRadius - 0.06), 0.31, Math.sin(a) * (revRadius - 0.06));
+    dummy.rotation.set((rand() - 0.5) * 0.04, -a, (rand() - 0.5) * 0.04);
+    dummy.scale.set(1, 0.92 + rand() * 0.14, 1);
+    dummy.updateMatrix();
+    stakePosts.setMatrixAt(i, dummy.matrix);
+    const tShade = 0.82 + rand() * 0.28;
+    logTint.setRGB(tShade, tShade * 0.98, tShade * 0.94);
+    stakePosts.setColorAt(i, logTint);
+  }
+  stakePosts.computeBoundingSphere();
+  group.add(stakePosts);
+
+  let li = 0;
+  for (let row = 0; row < logRows; row++) {
+    for (let i = 0; i < segCount; i++) {
+      const a0 = startRevAng + (i / segCount) * sweepRevAng;
+      const a1 = startRevAng + ((i + 1) / segCount) * sweepRevAng;
+      const am = (a0 + a1) * 0.5;
+      const chordLen = 2 * revRadius * Math.sin((a1 - a0) * 0.5) + 0.06;
+      dummy.position.set(Math.cos(am) * revRadius, 0.11 + row * 0.135, Math.sin(am) * revRadius);
+      dummy.rotation.set(0, -am + Math.PI / 2, (rand() - 0.5) * 0.025);
+      dummy.scale.set(chordLen / 0.92, 0.95 + rand() * 0.1, 0.95 + rand() * 0.1);
+      dummy.updateMatrix();
+      wallLogs.setMatrixAt(li, dummy.matrix);
+      const tShade = 0.78 + rand() * 0.32;
+      logTint.setRGB(tShade, tShade * 0.97, tShade * 0.92);
+      wallLogs.setColorAt(li, logTint);
+      li++;
     }
-    crate.position.set(2.05, c * 0.32, -0.45);
-    crate.rotation.y = -0.38 + c * 0.08;
-    group.add(crate);
+  }
+  wallLogs.computeBoundingSphere();
+  group.add(wallLogs);
+
+  // 4. Timber Duckboard Crew Floor Planks with Cross-Battens (Трапи)
+  for (const [dx, dz, rotY] of [
+    [-1.16, 0.55, 0.1],
+    [1.14, 0.58, -0.12],
+    [0.0, 1.48, Math.PI / 2],
+    [0.0, 2.75, Math.PI / 2],
+  ] as [number, number, number][]) {
+    const board = new THREE.Mesh(new THREE.BoxGeometry(0.86, 0.045, 1.45), woodMat);
+    board.position.set(dx, 0.046, dz);
+    board.rotation.y = rotY;
+    board.receiveShadow = true;
+    board.castShadow = true;
+    group.add(board);
   }
 
-  // Open Ammo Crate right in loader foreground showing 2 horizontal 120mm shells
+  // Helper for soft ambient contact shadows under grounded equipment
+  const addContactShadow = (sx: number, sz: number, w: number, d: number, y = 0.036, op = 0.55) => {
+    const disc = new THREE.Mesh(
+      new THREE.PlaneGeometry(w, d),
+      new THREE.MeshBasicMaterial({
+        map: tex.contactShadowTex,
+        transparent: true,
+        opacity: op,
+        depthWrite: false,
+      })
+    );
+    disc.rotation.x = -Math.PI / 2;
+    disc.position.set(sx, y, sz);
+    group.add(disc);
+  };
+  addContactShadow(0, 0, 2.7, 2.7, 0.042, 0.58);
+  addContactShadow(1.22, 1.15, 1.35, 0.95, 0.038, 0.5);
+  addContactShadow(-1.18, 1.85, 0.95, 0.75, 0.038, 0.5);
+  addContactShadow(2.26, -0.78, 2.1, 2.2, 0.038, 0.58);
+
+  // 5. 3-Course Pinched Woven Burlap Sandbag Parapet (InstancedMesh)
+  const bagGeo = createPinchedSandbagGeometry();
+  const bagMat = new THREE.MeshStandardMaterial({
+    color: 0xffffff,
+    map: tex.sandbagMap,
+    bumpMap: tex.sandbagBump,
+    bumpScale: 0.055,
+    roughness: 0.95,
+    metalness: 0.0,
+  });
+
+  const layers = 3;
+  const countInLayer = 22;
+  const nicheExtraBags = 12;
+  const bagCount = layers * countInLayer + nicheExtraBags;
+  const bags = new THREE.InstancedMesh(bagGeo, bagMat, bagCount);
+  bags.castShadow = true;
+  bags.receiveShadow = true;
+
+  const bagColor = new THREE.Color();
+  let idx = 0;
+  for (let layer = 0; layer < layers; layer++) {
+    const stagger = (layer % 2) * 0.036;
+    for (let i = 0; i < countInLayer; i++) {
+      const angle = (i / countInLayer) * Math.PI * 1.36 + Math.PI * 0.73 + stagger;
+      const radius = 3.08 + (layer % 2) * 0.07;
+      dummy.position.set(
+        Math.cos(angle) * radius,
+        0.54 + layer * 0.155,
+        Math.sin(angle) * radius
+      );
+      dummy.rotation.set(
+        (rand() - 0.5) * 0.05,
+        -angle + Math.PI / 2,
+        (rand() - 0.5) * 0.05
+      );
+      const s = 0.94 + rand() * 0.13;
+      dummy.scale.set(s, 0.92 + rand() * 0.12, s);
+      dummy.updateMatrix();
+      bags.setMatrixAt(idx, dummy.matrix);
+
+      bagColor.setRGB(0.88 + rand() * 0.14, 0.86 + rand() * 0.12, 0.82 + rand() * 0.12);
+      bags.setColorAt(idx, bagColor);
+      idx++;
+    }
+  }
+
+  // Protective roof sandbags aligned cleanly over the dug-in ammunition niche
+  const nicheCos = Math.cos(-0.35);
+  const nicheSin = Math.sin(-0.35);
+  for (let nb = 0; nb < nicheExtraBags; nb++) {
+    const row = Math.floor(nb / 4); // 0..2
+    const colIdx = nb % 4; // 0..3
+    const lx = (row - 1) * 0.42;
+    const lz = (colIdx - 1.5) * 0.38;
+    const wx = 2.26 + lx * nicheCos + lz * nicheSin;
+    const wz = -0.78 - lx * nicheSin + lz * nicheCos;
+    dummy.position.set(wx, 1.31 + (colIdx % 2) * 0.02, wz);
+    dummy.rotation.set(0, -0.35 + (rand() - 0.5) * 0.06, 0);
+    dummy.scale.set(0.95, 0.95, 0.98);
+    dummy.updateMatrix();
+    bags.setMatrixAt(idx, dummy.matrix);
+    bagColor.setRGB(0.85 + rand() * 0.12, 0.83 + rand() * 0.1, 0.79 + rand() * 0.1);
+    bags.setColorAt(idx, bagColor);
+    idx++;
+  }
+  bags.computeBoundingSphere();
+  group.add(bags);
+
+  // 6. Covered Dug-in Ammunition Niche / Shelter (Ніша для боєприпасів)
+  const niche = new THREE.Group();
+  niche.position.set(2.26, 0.02, -0.78);
+  niche.rotation.y = -0.35;
+
+  for (const [px, pz] of [
+    [-0.68, -0.78],
+    [0.68, -0.78],
+    [-0.68, 0.78],
+    [0.68, 0.78],
+  ]) {
+    const post = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.07, 1.18, 8), logMat);
+    post.position.set(px, 0.59, pz);
+    post.castShadow = true;
+    niche.add(post);
+  }
+  // Timber roof cross-beams
+  for (let b = -3; b <= 3; b++) {
+    const beam = new THREE.Mesh(new THREE.CylinderGeometry(0.055, 0.06, 1.55, 8), logMat);
+    beam.rotation.z = Math.PI / 2;
+    beam.position.set(0, 1.16, b * 0.24);
+    beam.castShadow = true;
+    niche.add(beam);
+  }
+  // Waterproof tarpaulin overhang
+  const tarp = new THREE.Mesh(
+    new THREE.BoxGeometry(1.56, 0.03, 1.72),
+    new THREE.MeshStandardMaterial({
+      color: 0xffffff,
+      map: tex.tarpMap,
+      roughness: 0.78,
+      metalness: 0.04,
+    })
+  );
+  tarp.position.set(0, 1.21, 0);
+  tarp.castShadow = true;
+  niche.add(tarp);
+
+  // Ammo crates stacked neatly inside the covered shelter
+  const crateMat = new THREE.MeshStandardMaterial({
+    color: 0xffffff,
+    map: tex.ammoCrateMap,
+    roughness: 0.82,
+    metalness: 0.06,
+  });
+  for (let c = 0; c < 2; c++) {
+    const box = new THREE.Mesh(new THREE.BoxGeometry(0.92, 0.32, 0.44), crateMat);
+    box.position.set(0.08, 0.16 + c * 0.32, -0.25);
+    box.castShadow = true;
+    box.receiveShadow = true;
+    niche.add(box);
+    for (const sx of [-0.34, 0.34]) {
+      const strap = new THREE.Mesh(new THREE.BoxGeometry(0.035, 0.33, 0.45), ironMat);
+      strap.position.set(0.08 + sx, 0.16 + c * 0.32, -0.25);
+      niche.add(strap);
+    }
+  }
+  // Cylindrical bakelite/cardboard propellant canisters stacked next to crates
+  const tubeMat = new THREE.MeshStandardMaterial({
+    color: 0x3a3228,
+    roughness: 0.65,
+    metalness: 0.1,
+  });
+  for (let t = 0; t < 4; t++) {
+    const tube = new THREE.Mesh(new THREE.CylinderGeometry(0.068, 0.068, 0.72, 12), tubeMat);
+    tube.rotation.z = Math.PI / 2;
+    tube.position.set(0.05, 0.07 + Math.floor(t / 2) * 0.135, 0.34 + (t % 2) * 0.145);
+    tube.castShadow = true;
+    niche.add(tube);
+  }
+  group.add(niche);
+
+  // 7. Open Ammo Crate in Loader Foreground with 2 Horizontal 120mm Shells + Propellant Tubes
   const openCrate = new THREE.Group();
-  openCrate.position.set(1.62, 0.02, 0.92);
-  openCrate.rotation.y = -0.58;
+  openCrate.position.set(1.22, 0.02, 1.15);
+  openCrate.rotation.y = -0.42;
 
   const crateBase = new THREE.Mesh(new THREE.BoxGeometry(0.92, 0.04, 0.46), crateMat);
   crateBase.position.y = 0.02;
@@ -418,21 +713,18 @@ export function createFiringPositionProps(tex: FiringPositionTextures): THREE.Gr
     wall.castShadow = true;
     openCrate.add(wall);
   }
-  // Open hinged lid propped back (-z) away from camera view
   const lid = new THREE.Mesh(new THREE.BoxGeometry(0.92, 0.035, 0.46), crateMat);
   lid.position.set(0, 0.36, -0.32);
   lid.rotation.x = -1.12;
   lid.castShadow = true;
   openCrate.add(lid);
 
-  // Wooden notched dividers inside open crate
   for (const dx of [-0.18, 0.14]) {
     const cradle = new THREE.Mesh(new THREE.BoxGeometry(0.03, 0.08, 0.38), woodMat);
     cradle.position.set(dx, 0.08, 0);
     openCrate.add(cradle);
   }
 
-  // 2 Realistic 120mm ОФ-843Б rounds cradled horizontally inside the open crate
   for (const sz of [-0.105, 0.105]) {
     const round = create120mmShellMesh(tex.shellBodyMap, 1.0, true);
     round.rotation.z = -Math.PI / 2;
@@ -462,43 +754,86 @@ export function createFiringPositionProps(tex: FiringPositionTextures): THREE.Gr
   }
   group.add(readyRack);
 
-  // 6. Flank Camouflage Net Canopy (poles aligned cleanly to all 4 net corners)
+  // Tactical Field Phone / Tablet Case resting on closed side crate
+  const commCrate = new THREE.Group();
+  commCrate.position.set(-1.18, 0.02, 1.85);
+  commCrate.rotation.y = 0.42;
+  const smallBox = new THREE.Mesh(new THREE.BoxGeometry(0.55, 0.28, 0.38), crateMat);
+  smallBox.position.y = 0.14;
+  smallBox.castShadow = true;
+  smallBox.receiveShadow = true;
+  commCrate.add(smallBox);
+  const radioCase = new THREE.Mesh(
+    new THREE.BoxGeometry(0.24, 0.09, 0.18),
+    new THREE.MeshStandardMaterial({ color: 0x2a2e28, roughness: 0.55, metalness: 0.2 })
+  );
+  radioCase.position.set(0, 0.32, 0);
+  radioCase.rotation.y = 0.2;
+  commCrate.add(radioCase);
+  const antenna = new THREE.Mesh(new THREE.CylinderGeometry(0.004, 0.006, 0.52, 6), ironMat);
+  antenna.position.set(-0.08, 0.58, -0.04);
+  commCrate.add(antenna);
+  group.add(commCrate);
+
+  // 8. Flank Camouflage Net Canopy with Angled Guy-Ropes & Ground Pegs
   const camoCanopy = new THREE.Group();
-  camoCanopy.position.set(-2.22, 0, 0.22);
+  camoCanopy.position.set(-2.35, 0, 0.18);
   camoCanopy.rotation.y = 0.22;
-  const postMat = woodMat;
-  const canopyW = 2.35;
-  const canopyD = 3.1;
-  const canopyH = 1.98;
-  for (const [px, pz, ph] of [
+  const canopyW = 2.45;
+  const canopyD = 3.25;
+  const canopyH = 2.02;
+  const corners: [number, number, number][] = [
     [-canopyW * 0.5, -canopyD * 0.5, canopyH],
     [canopyW * 0.5, -canopyD * 0.5, canopyH + 0.08],
     [-canopyW * 0.5, canopyD * 0.5, canopyH - 0.06],
     [canopyW * 0.5, canopyD * 0.5, canopyH + 0.04],
-  ] as [number, number, number][]) {
+  ];
+  const ropeMat = new THREE.MeshStandardMaterial({ color: 0x5c533c, roughness: 0.92 });
+  for (const [px, pz, ph] of corners) {
     const pole = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.035, 0.045, ph, 8),
-      postMat
+      new THREE.CylinderGeometry(0.036, 0.048, ph, 8),
+      logMat
     );
     pole.position.set(px, ph * 0.5, pz);
     pole.castShadow = true;
     camoCanopy.add(pole);
+
+    // Guy-rope staked outward from outer poles
+    if (px < 0) {
+      const pegX = px - 0.85;
+      const pegZ = pz + (pz < 0 ? -0.45 : 0.45);
+      const start = new THREE.Vector3(px, ph - 0.06, pz);
+      const end = new THREE.Vector3(pegX, 0.12, pegZ);
+      const len = start.distanceTo(end);
+      const rope = new THREE.Mesh(new THREE.CylinderGeometry(0.008, 0.008, len, 5), ropeMat);
+      rope.position.copy(start).lerp(end, 0.5);
+      rope.quaternion.setFromUnitVectors(
+        new THREE.Vector3(0, 1, 0),
+        end.clone().sub(start).normalize()
+      );
+      camoCanopy.add(rope);
+
+      const peg = new THREE.Mesh(new THREE.CylinderGeometry(0.02, 0.01, 0.26, 6), woodMat);
+      peg.position.set(pegX, 0.1, pegZ);
+      peg.rotation.z = -0.3;
+      camoCanopy.add(peg);
+    }
   }
 
-  const netGeo = new THREE.PlaneGeometry(canopyW, canopyD, 10, 10);
+  const netGeo = new THREE.PlaneGeometry(canopyW, canopyD, 12, 12);
   netGeo.rotateX(-Math.PI / 2);
   const netPos = netGeo.attributes.position;
   for (let i = 0; i < netPos.count; i++) {
     const nx = netPos.getX(i);
     const nz = netPos.getZ(i);
-    const sag = 0.16 * (1 - (nx * nx) / 1.44) * (1 - (nz * nz) / 2.56);
+    const sag = 0.18 * (1 - (nx * nx) / 1.6) * (1 - (nz * nz) / 2.8);
     netPos.setY(i, -Math.max(0, sag));
   }
   netGeo.computeVertexNormals();
   const netMat = new THREE.MeshStandardMaterial({
     color: 0xffffff,
     map: tex.camoNetMap,
-    alphaTest: 0.42,
+    alphaTest: 0.4,
     side: THREE.DoubleSide,
     roughness: 0.92,
     metalness: 0.02,
@@ -507,35 +842,52 @@ export function createFiringPositionProps(tex: FiringPositionTextures): THREE.Gr
   netMesh.position.set(0, canopyH, 0);
   netMesh.castShadow = true;
   camoCanopy.add(netMesh);
+
+  // Draped outer West camo side skirt hanging down along the flank poles
+  const sideSkirt = new THREE.Mesh(new THREE.PlaneGeometry(canopyD, 1.15), netMat);
+  sideSkirt.position.set(-canopyW * 0.5 - 0.24, canopyH - 0.52, 0);
+  sideSkirt.rotation.y = Math.PI / 2;
+  sideSkirt.rotation.x = 0.42;
+  sideSkirt.castShadow = true;
+  camoCanopy.add(sideSkirt);
   group.add(camoCanopy);
 
-  // 7. PAB-2M Aiming Circle (Бусоль) on Wooden Tripod at rear-left of pit
+  // 9. PAB-2M Aiming Circle (Бусоль) on Tripod + Carrying Case
   const bussole = new THREE.Group();
-  bussole.position.set(-1.68, 0.02, 1.48);
+  bussole.position.set(-1.72, 0.02, 1.38);
   for (let i = 0; i < 3; i++) {
     const a = (i * Math.PI * 2) / 3 + 0.3;
-    const leg = new THREE.Mesh(new THREE.CylinderGeometry(0.018, 0.014, 1.28, 7), woodMat);
+    const leg = new THREE.Mesh(new THREE.CylinderGeometry(0.018, 0.012, 1.28, 7), woodMat);
     leg.position.set(Math.cos(a) * 0.24, 0.6, Math.sin(a) * 0.24);
     leg.rotation.z = Math.cos(a) * 0.36;
     leg.rotation.x = -Math.sin(a) * 0.36;
     leg.castShadow = true;
     bussole.add(leg);
   }
-  const tripodHead = new THREE.Mesh(new THREE.CylinderGeometry(0.07, 0.08, 0.06, 12), ironMat);
+  const tripodHead = new THREE.Mesh(new THREE.CylinderGeometry(0.072, 0.082, 0.06, 12), ironMat);
   tripodHead.position.y = 1.18;
   bussole.add(tripodHead);
   const periscope = new THREE.Mesh(
-    new THREE.CylinderGeometry(0.036, 0.042, 0.22, 12),
-    new THREE.MeshStandardMaterial({ color: 0x3b4832, roughness: 0.55, metalness: 0.35 })
+    new THREE.CylinderGeometry(0.036, 0.044, 0.24, 12),
+    new THREE.MeshStandardMaterial({ color: 0x3b4832, roughness: 0.52, metalness: 0.38 })
   );
-  periscope.position.y = 1.31;
+  periscope.position.y = 1.32;
   periscope.castShadow = true;
   bussole.add(periscope);
+
+  const bussoleBox = new THREE.Mesh(
+    new THREE.BoxGeometry(0.24, 0.26, 0.2),
+    new THREE.MeshStandardMaterial({ color: 0x454f34, roughness: 0.78, metalness: 0.1 })
+  );
+  bussoleBox.position.set(0.22, 0.13, 0.18);
+  bussoleBox.rotation.y = 0.45;
+  bussoleBox.castShadow = true;
+  bussole.add(bussoleBox);
   group.add(bussole);
 
-  // 8. Entrenching Shovel leaning against front-right sandbag parapet
+  // 10. Entrenching Shovel & 120mm Bore Cleaning Ramrod (Банник) leaning against parapet
   const shovel = new THREE.Group();
-  shovel.position.set(2.48, 0.32, -1.35);
+  shovel.position.set(2.44, 0.34, -1.35);
   shovel.rotation.set(0.32, -0.5, -0.2);
   const handle = new THREE.Mesh(new THREE.CylinderGeometry(0.018, 0.018, 0.95, 8), woodMat);
   handle.position.y = 0.25;
@@ -545,7 +897,20 @@ export function createFiringPositionProps(tex: FiringPositionTextures): THREE.Gr
   shovel.add(spade);
   group.add(shovel);
 
-  // 9. Two Red-White Aiming Stakes (Віхи) planted along NW aiming line
+  const ramrod = new THREE.Group();
+  ramrod.position.set(-1.32, 0.72, -2.28);
+  ramrod.rotation.set(-0.34, 0.15, 0.24);
+  const rodShaft = new THREE.Mesh(new THREE.CylinderGeometry(0.014, 0.014, 1.85, 8), woodMat);
+  ramrod.add(rodShaft);
+  const brushHead = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.055, 0.055, 0.22, 10),
+    new THREE.MeshStandardMaterial({ color: 0x3b3124, roughness: 0.95 })
+  );
+  brushHead.position.y = 0.85;
+  ramrod.add(brushHead);
+  group.add(ramrod);
+
+  // 11. Two Red-White Aiming Stakes (Віхи) planted along NW aiming line
   const stakeGeo = new THREE.CylinderGeometry(0.025, 0.025, 1.5, 10);
   const stakeMat = new THREE.MeshStandardMaterial({
     color: 0xffffff,
@@ -727,61 +1092,4 @@ export function createTargetModels(targets: TargetInfo[]): {
   }
 
   return { group, heatMeshes, targetMarkers };
-}
-
-/**
- * Instanced trees & boulders scattered outside the firing pad for natural horizon depth.
- */
-export function createEnvironmentFoliage(): THREE.Group {
-  const group = new THREE.Group();
-
-  const trunkGeo = new THREE.CylinderGeometry(0.18, 0.32, 3.6, 7);
-  trunkGeo.translate(0, 1.8, 0);
-  const trunkMat = new THREE.MeshStandardMaterial({
-    color: 0x463829,
-    roughness: 0.95,
-  });
-
-  const canopyGeo = new THREE.ConeGeometry(1.85, 5.4, 7);
-  canopyGeo.translate(0, 5.2, 0);
-  const canopyMat = new THREE.MeshStandardMaterial({
-    color: 0x2f4329,
-    roughness: 0.88,
-  });
-
-  const count = 260;
-  const trunks = new THREE.InstancedMesh(trunkGeo, trunkMat, count);
-  const canopies = new THREE.InstancedMesh(canopyGeo, canopyMat, count);
-  const dummy = new THREE.Object3D();
-  const color = new THREE.Color();
-
-  let seed = 4217;
-  const rand = () => {
-    seed = (seed * 1664525 + 1013904223) % 4294967296;
-    return seed / 4294967296;
-  };
-
-  for (let i = 0; i < count; i++) {
-    let x = (rand() - 0.5) * 4400;
-    let z = -3800 + rand() * 4400;
-    if (Math.hypot(x, z) < 55) {
-      x += 90;
-    }
-    const y = groundHeightAt(x, z);
-    const scale = 0.75 + rand() * 0.75;
-    dummy.position.set(x, y - 0.1, z);
-    dummy.rotation.set(0, rand() * Math.PI * 2, 0);
-    dummy.scale.set(scale, scale * (0.85 + rand() * 0.3), scale);
-    dummy.updateMatrix();
-    trunks.setMatrixAt(i, dummy.matrix);
-    canopies.setMatrixAt(i, dummy.matrix);
-
-    color.setHSL(0.27 + (rand() - 0.5) * 0.05, 0.28, 0.2 + rand() * 0.1);
-    canopies.setColorAt(i, color);
-  }
-
-  trunks.computeBoundingSphere();
-  canopies.computeBoundingSphere();
-  group.add(trunks, canopies);
-  return group;
 }
