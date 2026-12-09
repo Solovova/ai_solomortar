@@ -8,7 +8,7 @@ import {
   Vec3,
   WeatherState,
 } from './types';
-import { milsToRad } from './units';
+import { milsToRad, sightElevToRad } from './units';
 
 export const GRAVITY = 9.80665; // m/s^2
 export const STD_TEMP_C = 15;
@@ -23,8 +23,8 @@ export const SHELL_DRAG_COEFF = 0.245;
 export const BASE_DRAG_FACTOR =
   (STD_AIR_DENSITY * SHELL_DRAG_COEFF * SHELL_AREA_M2) / (2 * SHELL_MASS_KG);
 
-export const MIN_ELEVATION_MILS = 750; // 45°
-export const MAX_ELEVATION_MILS = 1417; // 85°
+export const MIN_ELEVATION_MILS = 1000; // 45° (Приціл МПМ-44М: 10-00)
+export const MAX_ELEVATION_MILS = 1667; // 85° (Приціл МПМ-44М: 16-67)
 
 export const CHARGES: ChargeSpec[] = [
   { id: 0, name: 'Заряд 0 (Основний)', shortName: 'З-0', muzzleVelocity: 120, minRange: 440, maxRange: 1320 },
@@ -98,7 +98,7 @@ export function getMortarMuzzlePosition(): Vec3 {
  * Simulates the 3D ballistic trajectory of a 120mm mortar shell using RK4 integration.
  */
 export function simulateTrajectory(
-  settings: MortarSettings,
+  settings: Pick<MortarSettings, 'charge' | 'elevationMils' | 'azimuthMils'>,
   weather: WeatherState,
   options?: {
     flatGroundY?: number; // Optional fixed ground Y for generating standard firing tables
@@ -113,7 +113,7 @@ export function simulateTrajectory(
       ? { x: 0, y: options.flatGroundY, z: 0 }
       : getMortarMuzzlePosition();
 
-  const elevRad = milsToRad(settings.elevationMils);
+  const elevRad = sightElevToRad(settings.elevationMils);
   const azRad = milsToRad(settings.azimuthMils);
   const v0 = effectiveMuzzleVelocity(settings.charge, weather.temperatureC);
   const wind = computeWindVector(weather);

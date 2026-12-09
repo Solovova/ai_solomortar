@@ -15,16 +15,26 @@ import {
   MeteoCorrectionBreakdown,
   MortarSettings,
   ObserverObservation,
+  OrientationSettings,
   TargetInfo,
   Vec3,
   WeatherState,
 } from './types';
 import {
   computeTopographicData,
+  goniometerToWorldAzimuth,
   milsToRad,
   normalizeMils,
   radToMils,
+  sightElevToRad,
+  signedMilsDelta,
+  worldAzimuthToGoniometer,
 } from './units';
+
+export const DEFAULT_ORIENTATION: OrientationSettings = {
+  mainDirectionMils: 0, // 00-00 (Північ)
+  aimPointAngleMils: 3000, // 30-00 (класичний кут на ОТН)
+};
 
 const firingTableCache = new Map<ChargeIndex, FiringTableRow[]>();
 
@@ -36,9 +46,9 @@ export function getFiringTableForCharge(charge: ChargeIndex): FiringTableRow[] {
   if (cached) return cached;
 
   const rows: FiringTableRow[] = [];
-  // Sample elevation from 1400 down to 750 in steps of 25 mils
+  // Sample sight elevation from 1650 (~84°) down to 1000 (45°) in steps of 25 mils
   const samples: { elev: number; range: number; time: number; maxY: number }[] = [];
-  for (let elev = 1400; elev >= MIN_ELEVATION_MILS; elev -= 25) {
+  for (let elev = 1650; elev >= MIN_ELEVATION_MILS; elev -= 25) {
     const sim = simulateTrajectory(
       { charge, elevationMils: elev, azimuthMils: 0 },
       STANDARD_WEATHER,
@@ -115,9 +125,9 @@ export function solveElevationForRange(
   weather: WeatherState,
   targetAltitudeY?: number
 ): { elevationMils: number; flightTimeSec: number; predictedImpact: Vec3 } {
-  let lo = MIN_ELEVATION_MILS; // 750 mils (longest range)
-  let hi = MAX_ELEVATION_MILS; // 1417 mils (shortest range)
-  let bestElev = 1050;
+  let lo = MIN_ELEVATION_MILS; // 1000 sight mils (45°, longest range)
+  let hi = MAX_ELEVATION_MILS; // 1667 sight mils (85°, shortest range)
+  let bestElev = 1300;
   let bestSim = simulateTrajectory(
     { charge, elevationMils: bestElev, azimuthMils },
     weather,
@@ -156,7 +166,8 @@ export function solveElevationForRange(
 export function computeMeteoBreakdown(
   target: TargetInfo,
   weather: WeatherState,
-  chosenCharge?: ChargeIndex
+  chosenCharge?: ChargeIndex,
+  orientation: OrientationSettings = DEFAULT_ORIENTATION
 ): MeteoCorrectionBreakdown {
   const origin = getMortarMuzzlePosition();
   const topo = computeTopographicData(origin, target.position);
@@ -198,7 +209,7 @@ export function computeMeteoBreakdown(
   const deltaRangeWindM = -Math.round(rangeWindMs * flightTime * 0.48);
 
   // 4. Altitude difference deltaH: target higher (+deltaH) -> shell hits hillside early (shorter) -> add ~deltaH * cot(theta)
-  const elevRad = milsToRad(stdSol.elevationMils);
+  const elevRad = sightElevToRad(stdSol.elevationMils);
   const deltaRangeAltitudeM = Math.round(topo.deltaH / Math.max(0.5, Math.tan(elevRad)));
 
   const totalRangeCorrectionM =
@@ -240,6 +251,16 @@ export function computeMeteoBreakdown(
     target.position.y
   );
 
+  const deflectionFromMainMils = signedMilsDelta(
+    finalAzimuthMils,
+    orientation.mainDirectionMils
+  );
+  const recommendedGoniometerMils = worldAzimuthToGoniometer(
+    finalAzimuthMils,
+    orientation.mainDirectionMils,
+    orientation.aimPointAngleMils
+  );
+
   return {
     topoRangeM: Math.round(topo.distanceM),
     topoAzimuthMils: Math.round(topo.azimuthMils),
@@ -252,10 +273,12 @@ export function computeMeteoBreakdown(
     computedRangeM,
     crosswindMs: Number(crosswindMs.toFixed(1)),
     rangeWindMs: Number(rangeWindMs.toFixed(1)),
-    deltaAzimuthMils: normalizeMils(finalAzimuthMils - Math.round(topo.azimuthMils)) > 3000
-      ? normalizeMils(finalAzimuthMils - Math.round(topo.azimuthMils)) - 6000
-      : normalizeMils(finalAzimuthMils - Math.round(topo.azimuthMils)),
+    deltaAzimuthMils: signedMilsDelta(finalAzimuthMils, Math.round(topo.azimuthMils)),
     computedAzimuthMils: finalAzimuthMils,
+    mainDirectionMils: orientation.mainDirectionMils,
+    aimPointAngleMils: orientation.aimPointAngleMils,
+    deflectionFromMainMils,
+    recommendedGoniometerMils,
     recommendedCharge: charge,
     recommendedElevationMils: finalElevSol.elevationMils,
   };
@@ -305,12 +328,18 @@ export function applyFireCorrection(
   current: MortarSettings,
   currentEstRangeM: number,
   lateralCorrectionM: number,
-  rangeCorrectionM: number
+  rangeCorrectionM: number,
+  orientation: OrientationSettings = DEFAULT_ORIENTATION
 ): { nextSettings: MortarSettings; nextEstRangeM: number } {
   const safeRange = Math.max(400, currentEstRangeM);
   // Azimuth adjustment in mils: (lateralCorrection / Range) * 955 (6000 / 2pi = 954.93)
   const deltaAzMils = Math.round(radToMils(Math.atan2(lateralCorrectionM, safeRange)));
-  const nextAzimuthMils = normalizeMils(current.azimuthMils + deltaAzMils);
+  const nextGoniometerMils = normalizeMils(current.goniometerMils + deltaAzMils);
+  const nextAzimuthMils = goniometerToWorldAzimuth(
+    nextGoniometerMils,
+    orientation.mainDirectionMils,
+    orientation.aimPointAngleMils
+  );
 
   // Convert range correction into elevation adjustment using current charge firing table slope
   const table = getFiringTableForCharge(current.charge);
@@ -339,6 +368,7 @@ export function applyFireCorrection(
     nextSettings: {
       charge: current.charge,
       elevationMils: nextElevationMils,
+      goniometerMils: nextGoniometerMils,
       azimuthMils: nextAzimuthMils,
     },
     nextEstRangeM: Math.max(350, Math.round(safeRange + rangeCorrectionM)),

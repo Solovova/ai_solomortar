@@ -3,7 +3,7 @@ import { X } from 'lucide-react';
 import { CHARGES } from '../simulation/ballistics';
 import { getFiringTableForCharge } from '../simulation/fireControl';
 import { ChargeIndex } from '../simulation/types';
-import { formatMils } from '../simulation/units';
+import { formatMils, sightElevToDeg } from '../simulation/units';
 
 interface FiringTableModalProps {
   open: boolean;
@@ -42,7 +42,7 @@ export const FiringTableModal: React.FC<FiringTableModalProps> = ({
               Таблиці стрільби 120-мм міномета (ОФ-843Б)
             </h2>
             <p className="text-xs text-[#a1aba2] mt-0.5">
-              Табличні умови: температура +15°C · тиск 750 мм рт. ст. · штиль (вітер 0 м/с)
+              Шкала прицілу СРСР (МПМ-44М): 10-00 = 45° · 16-67 = 85° · Умови: +15°C · 750 мм рт. ст. · штиль
             </p>
           </div>
           <button
@@ -103,7 +103,10 @@ export const FiringTableModal: React.FC<FiringTableModalProps> = ({
                     {r.rangeMeters}
                   </td>
                   <td className="py-1.5 pr-3 text-[#d99b26] font-semibold">
-                    {formatMils(r.elevationMils)}
+                    {formatMils(r.elevationMils)}{' '}
+                    <span className="text-[10px] font-normal text-[#a1aba2]">
+                      ({sightElevToDeg(r.elevationMils).toFixed(1)}°)
+                    </span>
                   </td>
                   <td className="py-1.5 pr-3 text-[#a1aba2]">{r.flightTimeSec.toFixed(1)}</td>
                   <td className="py-1.5 pr-3 text-[#a1aba2]">{r.maxOrdinateM}</td>

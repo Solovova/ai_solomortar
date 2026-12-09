@@ -18,10 +18,16 @@ export interface WeatherState {
   pressureMmHg: number; // 710..790 mmHg
 }
 
+export interface OrientationSettings {
+  mainDirectionMils: number; // Основний напрямок (ОН) стрільби, дирекційний кут 0..5999 тд
+  aimPointAngleMils: number; // Кут на Основну Точку Наведення (ОТН), 0..5999 тд
+}
+
 export interface MortarSettings {
   charge: ChargeIndex;
-  elevationMils: number; // Приціл (750..1417 тд, i.e. 45°..85°)
-  azimuthMils: number; // Напрямок / Дирекційний кут (0..5999 тд)
+  elevationMils: number; // Приціл МПМ-44М (1000..1667 тд, де 10-00 = 45°, 16-67 = 85°)
+  goniometerMils: number; // Кутомір по ОТН (0..5999 тд)
+  azimuthMils: number; // Розрахунковий дирекційний кут ствола (0..5999 тд)
 }
 
 export interface Vec3 {
@@ -98,6 +104,10 @@ export interface MeteoCorrectionBreakdown {
   rangeWindMs: number;
   deltaAzimuthMils: number;
   computedAzimuthMils: number;
+  mainDirectionMils: number;
+  aimPointAngleMils: number;
+  deflectionFromMainMils: number; // Доворот від ОН (+ Правіше, - Лівіше)
+  recommendedGoniometerMils: number; // Кутомір наведення по ОТН
   recommendedCharge: ChargeIndex;
   recommendedElevationMils: number;
 }

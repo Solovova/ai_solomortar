@@ -14,7 +14,7 @@ import {
   Vec3,
   WeatherState,
 } from '../simulation/types';
-import { milsToRad } from '../simulation/units';
+import { milsToRad, sightElevToRad } from '../simulation/units';
 import { mortarAudio } from './audio';
 import { create120mmMortarRig, MortarRig } from './mortarModel';
 import {
@@ -111,9 +111,9 @@ export class MortarSceneManager {
   private fog: THREE.FogExp2;
 
   // State
-  private targetMortarElevRad = THREE.MathUtils.degToRad(60);
+  private targetMortarElevRad = sightElevToRad(1300);
   private targetMortarAzRad = 0;
-  private currentMortarElevRad = THREE.MathUtils.degToRad(60);
+  private currentMortarElevRad = sightElevToRad(1300);
   private currentMortarAzRad = 0;
   private recoilOffset = 0;
 
@@ -470,7 +470,7 @@ export class MortarSceneManager {
   }
 
   public setMortarSettings(settings: MortarSettings, weather?: WeatherState): void {
-    this.targetMortarElevRad = milsToRad(settings.elevationMils);
+    this.targetMortarElevRad = sightElevToRad(settings.elevationMils);
     this.targetMortarAzRad = milsToRad(settings.azimuthMils);
 
     if (this.showTrajectoryPreview && weather) {
@@ -547,7 +547,7 @@ export class MortarSceneManager {
     });
 
     // Snap mortar to exact firing angles
-    this.targetMortarElevRad = milsToRad(settings.elevationMils);
+    this.targetMortarElevRad = sightElevToRad(settings.elevationMils);
     this.targetMortarAzRad = milsToRad(settings.azimuthMils);
     this.currentMortarElevRad = this.targetMortarElevRad;
     this.currentMortarAzRad = this.targetMortarAzRad;

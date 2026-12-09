@@ -7,6 +7,7 @@ import { TopBar } from './components/TopBar';
 import { mortarAudio } from './engine/audio';
 import { DroneVisionMode, MortarSceneManager } from './engine/MortarSceneManager';
 import {
+  DEFAULT_ORIENTATION,
   TRAINING_TARGETS,
   WEATHER_PRESETS,
   measureImpactObservation,
@@ -15,12 +16,14 @@ import {
   CameraPreset,
   ChargeIndex,
   MortarSettings,
+  OrientationSettings,
   ShotRecord,
   TargetInfo,
   TrainingMode,
   TrajectoryResult,
   WeatherState,
 } from './simulation/types';
+import { goniometerToWorldAzimuth } from './simulation/units';
 
 type GamePhase = 'title' | 'playing' | 'gameover';
 
@@ -40,10 +43,16 @@ export default function App() {
   const [mode, setMode] = useState<TrainingMode>('training');
   const [activeTarget, setActiveTarget] = useState<TargetInfo>(TRAINING_TARGETS[0]);
   const [weather, setWeather] = useState<WeatherState>(WEATHER_PRESETS[1]); // Start with active crosswind for authentic ballistic training
+  const [orientation, setOrientation] = useState<OrientationSettings>(DEFAULT_ORIENTATION);
   const [settings, setSettings] = useState<MortarSettings>({
     charge: 2,
-    elevationMils: 1050,
-    azimuthMils: 245,
+    elevationMils: 1300, // 13-00 = 63.0° за шкалою МПМ-44М (де 10-00 = 45°)
+    goniometerMils: 3245, // ОТН 30-00 + Пр 02-45 -> дир. кут 02-45
+    azimuthMils: goniometerToWorldAzimuth(
+      3245,
+      DEFAULT_ORIENTATION.mainDirectionMils,
+      DEFAULT_ORIENTATION.aimPointAngleMils
+    ),
   });
 
   const [shots, setShots] = useState<ShotRecord[]>([]);
@@ -66,8 +75,10 @@ export default function App() {
   // Refs so Three.js callbacks always read latest state without re-creating renderer
   const activeTargetRef = useRef(activeTarget);
   const weatherRef = useRef(weather);
+  const orientationRef = useRef(orientation);
   activeTargetRef.current = activeTarget;
   weatherRef.current = weather;
+  orientationRef.current = orientation;
 
   // Sync body dataset.state
   useEffect(() => {
@@ -162,9 +173,38 @@ export default function App() {
 
   const handleSettingsChange = useCallback(
     (next: MortarSettings) => {
-      setSettings(next);
+      const ori = orientationRef.current;
+      const resolved: MortarSettings = {
+        ...next,
+        azimuthMils: goniometerToWorldAzimuth(
+          next.goniometerMils,
+          ori.mainDirectionMils,
+          ori.aimPointAngleMils
+        ),
+      };
+      setSettings(resolved);
       mortarAudio.playDialClick(0.95 + Math.random() * 0.1);
-      sceneRef.current?.setMortarSettings(next, weatherRef.current);
+      sceneRef.current?.setMortarSettings(resolved, weatherRef.current);
+    },
+    []
+  );
+
+  const handleOrientationChange = useCallback(
+    (nextOrientation: OrientationSettings) => {
+      setOrientation(nextOrientation);
+      orientationRef.current = nextOrientation;
+      setSettings((prev) => {
+        const resolved: MortarSettings = {
+          ...prev,
+          azimuthMils: goniometerToWorldAzimuth(
+            prev.goniometerMils,
+            nextOrientation.mainDirectionMils,
+            nextOrientation.aimPointAngleMils
+          ),
+        };
+        sceneRef.current?.setMortarSettings(resolved, weatherRef.current);
+        return resolved;
+      });
     },
     []
   );
@@ -275,6 +315,8 @@ export default function App() {
           mode={mode}
           settings={settings}
           onSettingsChange={handleSettingsChange}
+          orientation={orientation}
+          onOrientationChange={handleOrientationChange}
           weather={weather}
           onWeatherChange={handleWeatherChange}
           activeTarget={activeTarget}

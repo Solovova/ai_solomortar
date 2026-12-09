@@ -2,6 +2,13 @@ import { Vec3 } from './types';
 
 export const MILS_PER_CIRCLE = 6000;
 
+/**
+ * Soviet mortar sight (МПМ-44М / МП-46) elevation offset:
+ * 45° = 750 angular mils -> 10-00 (1000) sight mils, so offset is +250 mils (2-50).
+ * 85° = 1417 angular mils -> 16-67 (1667) sight mils.
+ */
+export const SIGHT_ELEV_OFFSET_MILS = 250;
+
 export function normalizeMils(mils: number): number {
   const m = Math.round(mils) % MILS_PER_CIRCLE;
   return m < 0 ? m + MILS_PER_CIRCLE : m;
@@ -29,6 +36,63 @@ export function milsToDeg(mils: number): number {
 }
 
 /**
+ * Converts Soviet mortar sight elevation (where 10-00 = 45°) to true barrel elevation angle in radians.
+ */
+export function sightElevToRad(sightElevMils: number): number {
+  return milsToRad(sightElevMils - SIGHT_ELEV_OFFSET_MILS);
+}
+
+/**
+ * Converts Soviet mortar sight elevation (where 10-00 = 45°) to true barrel elevation angle in degrees.
+ */
+export function sightElevToDeg(sightElevMils: number): number {
+  return milsToDeg(sightElevMils - SIGHT_ELEV_OFFSET_MILS);
+}
+
+/**
+ * Converts a true elevation angle in degrees to Soviet mortar sight elevation mils (45° -> 1000).
+ */
+export function degToSightElev(deg: number): number {
+  return Math.round(degToMils(deg) + SIGHT_ELEV_OFFSET_MILS);
+}
+
+/**
+ * Shortest signed angular difference (target - base) in [-2999, +3000] mils.
+ * Positive = Правіше (clockwise), Negative = Лівіше (counter-clockwise).
+ */
+export function signedMilsDelta(targetMils: number, baseMils: number): number {
+  let diff = normalizeMils(targetMils) - normalizeMils(baseMils);
+  if (diff > 3000) diff -= MILS_PER_CIRCLE;
+  if (diff <= -3000) diff += MILS_PER_CIRCLE;
+  return diff;
+}
+
+/**
+ * Converts mortar goniometer setting (Кутомір по ОТН) + ОН + ОТН into world firing azimuth.
+ * Formula: α_стрільби = ОН + (Кутомір - ОТН) mod 6000
+ */
+export function goniometerToWorldAzimuth(
+  goniometerMils: number,
+  mainDirectionMils: number,
+  aimPointAngleMils: number
+): number {
+  return normalizeMils(mainDirectionMils + (goniometerMils - aimPointAngleMils));
+}
+
+/**
+ * Converts desired world firing azimuth into mortar goniometer setting (Кутомір по ОТН).
+ * Formula: Доворот = α_ц - ОН; Кутомір = ОТН + Доворот mod 6000
+ */
+export function worldAzimuthToGoniometer(
+  worldAzimuthMils: number,
+  mainDirectionMils: number,
+  aimPointAngleMils: number
+): number {
+  const deflection = signedMilsDelta(worldAzimuthMils, mainDirectionMils);
+  return normalizeMils(aimPointAngleMils + deflection);
+}
+
+/**
  * Formats artillery mils in standard 60-00 notation: e.g. 1425 -> "14-25", 85 -> "00-85"
  */
 export function formatMils(mils: number): string {
@@ -36,6 +100,15 @@ export function formatMils(mils: number): string {
   const hundreds = Math.floor(norm / 100);
   const tens = norm % 100;
   return `${String(hundreds).padStart(2, '0')}-${String(tens).padStart(2, '0')}`;
+}
+
+/**
+ * Formats a signed mils deflection: e.g. +245 -> "Пр 02-45", -50 -> "Лв 00-50", 0 -> "00-00"
+ */
+export function formatDeflectionMils(deltaMils: number): string {
+  if (deltaMils === 0) return '00-00';
+  const absFormatted = formatMils(Math.abs(deltaMils));
+  return deltaMils > 0 ? `Пр ${absFormatted}` : `Лв ${absFormatted}`;
 }
 
 /**
