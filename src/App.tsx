@@ -3,7 +3,6 @@ import { BriefingOverlay } from './components/BriefingOverlay';
 import { CalculatorConsole } from './components/CalculatorConsole';
 import { DroneWindow } from './components/DroneWindow';
 import { FiringTableModal } from './components/FiringTableModal';
-import { PythonExportModal } from './components/PythonExportModal';
 import { TopBar } from './components/TopBar';
 import { mortarAudio } from './engine/audio';
 import { DroneVisionMode, MortarSceneManager } from './engine/MortarSceneManager';
@@ -62,7 +61,6 @@ export default function App() {
   const [droneVisionMode, setDroneVisionMode] = useState<DroneVisionMode>('eo');
   const [droneZoom, setDroneZoom] = useState<1 | 2 | 4>(1);
   const [tablesOpen, setTablesOpen] = useState(false);
-  const [pythonModalOpen, setPythonModalOpen] = useState(false);
   const [muted, setMuted] = useState(false);
 
   // Refs so Three.js callbacks always read latest state without re-creating renderer
@@ -244,7 +242,6 @@ export default function App() {
           mortarAudio.muted = next;
         }}
         onOpenTables={() => setTablesOpen(true)}
-        onOpenPython={() => setPythonModalOpen(true)}
         onResetMission={handleResetMission}
       />
 
@@ -311,12 +308,6 @@ export default function App() {
         onSelectRow={(charge: ChargeIndex, elevMils: number) => {
           handleSettingsChange({ ...settings, charge, elevationMils: elevMils });
         }}
-      />
-
-      {/* Python Source Code Viewer Modal */}
-      <PythonExportModal
-        open={pythonModalOpen}
-        onClose={() => setPythonModalOpen(false)}
       />
 
       {/* Title Briefing & Mission Complete Overlay */}
