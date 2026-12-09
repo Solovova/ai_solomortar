@@ -34,10 +34,12 @@ import {
 import {
   formatDeflectionMils,
   formatMils,
+  formatSightElev,
   goniometerToWorldAzimuth,
   milsToDeg,
   normalizeMils,
   parseMils,
+  parseSightElev,
   sightElevToDeg,
   signedMilsDelta,
   worldToTacticalGrid,
@@ -191,10 +193,10 @@ export const CalculatorConsole: React.FC<CalculatorConsoleProps> = ({
   };
 
   const handleCheckStudentCalc = () => {
-    const eVal = parseMils(studentElevInput);
+    const eVal = parseSightElev(studentElevInput);
     const gVal = parseMils(studentGonInput);
     if (eVal === null || gVal === null) {
-      setCheckFeedback('Введіть коректні значення у тисячних (напр. приціл 12-50, кутомір 32-45).');
+      setCheckFeedback('Введіть коректні значення (напр. приціл 750, кутомір 32-45).');
       return;
     }
     const elevErr = Math.abs(eVal - breakdown.recommendedElevationMils);
@@ -203,7 +205,7 @@ export const CalculatorConsole: React.FC<CalculatorConsoleProps> = ({
 
     if (elevErr <= 12 && gonErr <= 8) {
       setCheckFeedback(
-        `Точний розрахунок! Похибка: приціл ±${elevErr} тд, кутомір ±${gonErr} тд. Перенесено на міномет.`
+        `Точний розрахунок! Похибка: приціл ±${elevErr} тис, кутомір ±${gonErr} тис. Перенесено на міномет.`
       );
       onSettingsChange({
         charge: settings.charge,
@@ -388,17 +390,17 @@ export const CalculatorConsole: React.FC<CalculatorConsoleProps> = ({
 
                 {/* Elevation & Goniometer Controls */}
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                  {/* Elevation (Приціл СРСР МПМ-44М: 10-00 = 45°) */}
+                  {/* Elevation (Приціл: 10-00 = 45°, 09-00 = 51°, 03-33 = 85°) */}
                   <div className="p-2.5 rounded bg-[#151917] border border-white/10">
                     <div className="flex items-center justify-between mb-1.5">
                       <label
                         htmlFor="elev-slider"
                         className="text-xs font-medium text-[#a1aba2]"
                       >
-                        Приціл (10-00 = 45°)
+                        Приціл (1000 = 45° · 900 = 51°)
                       </label>
                       <span className="font-mono-tabular text-base font-bold text-[#d99b26]">
-                        {formatMils(settings.elevationMils)} тд{' '}
+                        {formatSightElev(settings.elevationMils)} тис{' '}
                         <span className="text-[11px] font-normal text-[#a1aba2]">
                           ({sightElevToDeg(settings.elevationMils).toFixed(1)}°)
                         </span>
@@ -438,7 +440,7 @@ export const CalculatorConsole: React.FC<CalculatorConsoleProps> = ({
                         Кутомір (по ОТН {formatMils(orientation.aimPointAngleMils)})
                       </label>
                       <span className="font-mono-tabular text-base font-bold text-[#eef2ee]">
-                        {formatMils(settings.goniometerMils)} тд
+                        {formatMils(settings.goniometerMils)} тис
                       </span>
                     </div>
                     <div className="text-[11px] font-mono-tabular text-[#a1aba2] mb-1 flex items-center justify-between">
@@ -515,15 +517,15 @@ export const CalculatorConsole: React.FC<CalculatorConsoleProps> = ({
                 {/* Coordinates Header */}
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                   <div className="p-2 rounded bg-[#151917] border border-white/10">
-                    <div className="text-[#a1aba2]">Вогнева позиція (ОГП)</div>
+                    <div className="text-[#a1aba2]">Вогнева позиція (ОГП · MGRS)</div>
                     <div className="font-mono-tabular text-[#eef2ee] font-semibold mt-0.5">
-                      X: {mortarGrid.northX} · Y: {mortarGrid.eastY} · H: {mortarGrid.altH} м
+                      {mortarGrid.mgrs} · H: {mortarGrid.altH} м
                     </div>
                   </div>
                   <div className="p-2 rounded bg-[#151917] border border-white/10">
-                    <div className="text-[#a1aba2]">Ціль (розвіддані БПЛА)</div>
+                    <div className="text-[#a1aba2]">Ціль (розвіддані БПЛА · MGRS)</div>
                     <div className="font-mono-tabular text-[#d99b26] font-semibold mt-0.5">
-                      X: {targetGrid.northX} · Y: {targetGrid.eastY} · H: {targetGrid.altH} м
+                      {targetGrid.mgrs} · H: {targetGrid.altH} м
                     </div>
                   </div>
                 </div>
@@ -588,7 +590,7 @@ export const CalculatorConsole: React.FC<CalculatorConsoleProps> = ({
                   <div className="p-2 rounded bg-[#151917] border border-white/10">
                     <div className="font-sans text-[11px] text-[#a1aba2]">Дир. кут стрільби α</div>
                     <div className="text-sm font-bold text-[#eef2ee] mt-0.5">
-                      {formatMils(breakdown.computedAzimuthMils)} тд
+                      {formatMils(breakdown.computedAzimuthMils)} тис
                     </div>
                   </div>
                   <div className="p-2 rounded bg-[#151917] border border-white/10">
@@ -611,7 +613,7 @@ export const CalculatorConsole: React.FC<CalculatorConsoleProps> = ({
                   <span>Топо α: {formatMils(breakdown.topoAzimuthMils)}</span>
                   <span>
                     Вітер Δα: {breakdown.deltaAzimuthMils >= 0 ? '+' : ''}
-                    {breakdown.deltaAzimuthMils} тд
+                    {breakdown.deltaAzimuthMils} тис
                   </span>
                   <span>
                     ΔD<sub>T</sub>: {breakdown.deltaRangeTempM >= 0 ? '+' : ''}
@@ -640,7 +642,7 @@ export const CalculatorConsole: React.FC<CalculatorConsoleProps> = ({
                       <div className="font-mono-tabular text-sm font-bold text-[#eef2ee] mt-0.5">
                         {CHARGES[optimalBreakdown.recommendedCharge].shortName} · Приціл{' '}
                         <span className="text-[#d99b26]">
-                          {formatMils(optimalBreakdown.recommendedElevationMils)}
+                          {formatSightElev(optimalBreakdown.recommendedElevationMils)}
                         </span>{' '}
                         · Кутомір{' '}
                         <span className="text-[#d99b26]">
@@ -678,12 +680,12 @@ export const CalculatorConsole: React.FC<CalculatorConsoleProps> = ({
                           htmlFor="student-elev"
                           className="block text-[11px] text-[#a1aba2] mb-1"
                         >
-                          Приціл (10-00=45°)
+                          Приціл (1000=45°)
                         </label>
                         <input
                           id="student-elev"
                           type="text"
-                          placeholder="напр. 12-50"
+                          placeholder="напр. 750"
                           value={studentElevInput}
                           onChange={(e) => setStudentElevInput(e.target.value)}
                           className="w-28 px-2.5 py-1.5 rounded bg-[#111413] border border-white/15 font-mono-tabular text-[#eef2ee]"
@@ -694,7 +696,7 @@ export const CalculatorConsole: React.FC<CalculatorConsoleProps> = ({
                           htmlFor="student-az"
                           className="block text-[11px] text-[#a1aba2] mb-1"
                         >
-                          Кутомір по ОТН (тд)
+                          Кутомір по ОТН (тис)
                         </label>
                         <input
                           id="student-az"
@@ -830,7 +832,7 @@ export const CalculatorConsole: React.FC<CalculatorConsoleProps> = ({
                               <td className="py-1 pr-2 text-[#a1aba2]">{s.shotNumber}</td>
                               <td className="py-1 pr-2">{CHARGES[s.settings.charge].shortName}</td>
                               <td className="py-1 pr-2 text-[#d99b26]">
-                                {formatMils(s.settings.elevationMils)}
+                                {formatSightElev(s.settings.elevationMils)}
                               </td>
                               <td className="py-1 pr-2">
                                 {formatMils(s.settings.goniometerMils)} ({formatMils(s.settings.azimuthMils)})
@@ -885,7 +887,7 @@ export const CalculatorConsole: React.FC<CalculatorConsoleProps> = ({
                       <div className="flex items-center justify-between text-[11px] text-[#a1aba2] mb-1">
                         <label htmlFor="ori-oh-slider">Основний Напрямок (ОН)</label>
                         <span className="font-mono-tabular text-[#eef2ee] font-semibold">
-                          {formatMils(orientation.mainDirectionMils)} тд (
+                          {formatMils(orientation.mainDirectionMils)} тис (
                           {milsToDeg(orientation.mainDirectionMils).toFixed(0)}°)
                         </span>
                       </div>
@@ -941,7 +943,7 @@ export const CalculatorConsole: React.FC<CalculatorConsoleProps> = ({
                           Кут на Основну Точку Наведення (ОТН)
                         </label>
                         <span className="font-mono-tabular text-[#eef2ee] font-semibold">
-                          {formatMils(orientation.aimPointAngleMils)} тд (
+                          {formatMils(orientation.aimPointAngleMils)} тис (
                           {milsToDeg(orientation.aimPointAngleMils).toFixed(0)}°)
                         </span>
                       </div>

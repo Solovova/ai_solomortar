@@ -3,11 +3,13 @@ import { Vec3 } from './types';
 export const MILS_PER_CIRCLE = 6000;
 
 /**
- * Soviet mortar sight (МПМ-44М / МП-46) elevation offset:
- * 45° = 750 angular mils -> 10-00 (1000) sight mils, so offset is +250 mils (2-50).
- * 85° = 1417 angular mils -> 16-67 (1667) sight mils.
+ * Inverted mortar sight elevation base:
+ * Sight reading decreases as elevation angle increases (1 mil per 1 angular mil):
+ * 45° = 750 angular mils -> 10-00 (1000) sight mils (1750 - 750)
+ * 51° = 850 angular mils -> 09-00 (900) sight mils (1750 - 850)
+ * 85° = 1417 angular mils -> 03-33 (333) sight mils (1750 - 1417)
  */
-export const SIGHT_ELEV_OFFSET_MILS = 250;
+export const SIGHT_ELEV_BASE_MILS = 1750;
 
 export function normalizeMils(mils: number): number {
   const m = Math.round(mils) % MILS_PER_CIRCLE;
@@ -36,24 +38,24 @@ export function milsToDeg(mils: number): number {
 }
 
 /**
- * Converts Soviet mortar sight elevation (where 10-00 = 45°) to true barrel elevation angle in radians.
+ * Converts mortar sight elevation (where 10-00 = 45°, 09-00 = 51°) to true barrel elevation angle in radians.
  */
 export function sightElevToRad(sightElevMils: number): number {
-  return milsToRad(sightElevMils - SIGHT_ELEV_OFFSET_MILS);
+  return milsToRad(SIGHT_ELEV_BASE_MILS - sightElevMils);
 }
 
 /**
- * Converts Soviet mortar sight elevation (where 10-00 = 45°) to true barrel elevation angle in degrees.
+ * Converts mortar sight elevation (where 10-00 = 45°, 09-00 = 51°) to true barrel elevation angle in degrees.
  */
 export function sightElevToDeg(sightElevMils: number): number {
-  return milsToDeg(sightElevMils - SIGHT_ELEV_OFFSET_MILS);
+  return milsToDeg(SIGHT_ELEV_BASE_MILS - sightElevMils);
 }
 
 /**
- * Converts a true elevation angle in degrees to Soviet mortar sight elevation mils (45° -> 1000).
+ * Converts a true elevation angle in degrees to mortar sight elevation mils (45° -> 1000, 51° -> 900).
  */
 export function degToSightElev(deg: number): number {
-  return Math.round(degToMils(deg) + SIGHT_ELEV_OFFSET_MILS);
+  return Math.round(SIGHT_ELEV_BASE_MILS - degToMils(deg));
 }
 
 /**
@@ -93,7 +95,32 @@ export function worldAzimuthToGoniometer(
 }
 
 /**
- * Formats artillery mils in standard 60-00 notation: e.g. 1425 -> "14-25", 85 -> "00-85"
+ * Formats sight elevation as 3 digits without dash, except extreme value 1000 (e.g. 333, 700, 900, 1000).
+ */
+export function formatSightElev(sightElevMils: number): string {
+  const rounded = Math.round(sightElevMils);
+  return String(rounded).padStart(3, '0');
+}
+
+/**
+ * Parses sight elevation from either plain digits ("750", "900", "1000") or "XX-XX" ("07-50").
+ */
+export function parseSightElev(raw: string): number | null {
+  const cleaned = raw.trim().replace(/\s+/g, '');
+  if (!cleaned) return null;
+  if (/^\d{1,2}-\d{1,2}$/.test(cleaned)) {
+    const [h, t] = cleaned.split('-').map(Number);
+    if (t >= 100) return null;
+    return h * 100 + t;
+  }
+  if (/^\d{3,4}$/.test(cleaned)) {
+    return Number(cleaned);
+  }
+  return null;
+}
+
+/**
+ * Formats artillery direction/goniometer mils in 60-00 notation: e.g. 1425 -> "14-25", 85 -> "00-85"
  */
 export function formatMils(mils: number): string {
   const norm = normalizeMils(mils);
@@ -149,20 +176,33 @@ export function computeTopographicData(origin: Vec3, target: Vec3): {
 }
 
 /**
- * Converts world coordinates (x=East, z=-North) to standard tactical grid coordinates
- * where Firing Position is at X_north = 5412000 m, Y_east = 7324000 m.
+ * Converts world coordinates (x=East, z=-North) to 10-digit MGRS coordinates (1 m precision)
+ * anchored at Firing Position 36U UB 41200 82400.
  */
-export const GRID_ORIGIN_NORTH = 5412000;
-export const GRID_ORIGIN_EAST = 7324000;
+export const MGRS_GRID_ZONE_SQUARE = '36U UB';
+export const MGRS_ORIGIN_EASTING = 41200;
+export const MGRS_ORIGIN_NORTHING = 82400;
 
 export function worldToTacticalGrid(pos: Vec3): {
-  northX: number;
-  eastY: number;
+  zoneSquare: string;
+  eastingStr: string;
+  northingStr: string;
+  mgrs: string;
+  easting: number;
+  northing: number;
   altH: number;
 } {
+  const easting = Math.max(0, Math.min(99999, Math.round(MGRS_ORIGIN_EASTING + pos.x)));
+  const northing = Math.max(0, Math.min(99999, Math.round(MGRS_ORIGIN_NORTHING - pos.z)));
+  const eastingStr = String(easting).padStart(5, '0');
+  const northingStr = String(northing).padStart(5, '0');
   return {
-    northX: Math.round(GRID_ORIGIN_NORTH - pos.z),
-    eastY: Math.round(GRID_ORIGIN_EAST + pos.x),
+    zoneSquare: MGRS_GRID_ZONE_SQUARE,
+    eastingStr,
+    northingStr,
+    mgrs: `${MGRS_GRID_ZONE_SQUARE} ${eastingStr} ${northingStr}`,
+    easting,
+    northing,
     altH: Math.round(pos.y),
   };
 }

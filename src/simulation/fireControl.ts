@@ -46,9 +46,9 @@ export function getFiringTableForCharge(charge: ChargeIndex): FiringTableRow[] {
   if (cached) return cached;
 
   const rows: FiringTableRow[] = [];
-  // Sample sight elevation from 1650 (~84°) down to 1000 (45°) in steps of 25 mils
+  // Sample sight elevation from 350 (~84°) up to 1000 (45°) in steps of 25 mils
   const samples: { elev: number; range: number; time: number; maxY: number }[] = [];
-  for (let elev = 1650; elev >= MIN_ELEVATION_MILS; elev -= 25) {
+  for (let elev = 350; elev <= MAX_ELEVATION_MILS; elev += 25) {
     const sim = simulateTrajectory(
       { charge, elevationMils: elev, azimuthMils: 0 },
       STANDARD_WEATHER,
@@ -67,7 +67,7 @@ export function getFiringTableForCharge(charge: ChargeIndex): FiringTableRow[] {
   const maxR = Math.floor(spec.maxRange / 100) * 100;
 
   for (let r = minR; r <= maxR; r += 100) {
-    // Find bracketing elevation samples (range increases as elevation decreases from 1400 to 750)
+    // Find bracketing elevation samples (range increases as sight rises from 350 toward 1000)
     for (let i = 0; i < samples.length - 1; i++) {
       const a = samples[i];
       const b = samples[i + 1];
@@ -77,7 +77,7 @@ export function getFiringTableForCharge(charge: ChargeIndex): FiringTableRow[] {
         const elev = Math.round(a.elev + (b.elev - a.elev) * f);
         const time = a.time + (b.time - a.time) * f;
         const maxY = a.maxY + (b.maxY - a.maxY) * f;
-        const dRangePer10Mils = Math.round(((b.range - a.range) / (a.elev - b.elev)) * 10);
+        const dRangePer10Mils = Math.round(((b.range - a.range) / (b.elev - a.elev)) * 10);
         rows.push({
           rangeMeters: r,
           elevationMils: elev,
@@ -125,9 +125,9 @@ export function solveElevationForRange(
   weather: WeatherState,
   targetAltitudeY?: number
 ): { elevationMils: number; flightTimeSec: number; predictedImpact: Vec3 } {
-  let lo = MIN_ELEVATION_MILS; // 1000 sight mils (45°, longest range)
-  let hi = MAX_ELEVATION_MILS; // 1667 sight mils (85°, shortest range)
-  let bestElev = 1300;
+  let lo = MIN_ELEVATION_MILS; // 333 sight mils (85°, shortest range)
+  let hi = MAX_ELEVATION_MILS; // 1000 sight mils (45°, longest range)
+  let bestElev = 700;
   let bestSim = simulateTrajectory(
     { charge, elevationMils: bestElev, azimuthMils },
     weather,
@@ -144,11 +144,11 @@ export function solveElevationForRange(
     bestElev = mid;
     bestSim = sim;
     if (sim.horizontalRange > targetRangeM) {
-      // Too far -> increase elevation (higher angle = shorter range)
-      lo = mid;
-    } else {
-      // Too short -> decrease elevation
+      // Too far -> decrease sight value (steeper elevation angle = shorter range)
       hi = mid;
+    } else {
+      // Too short -> increase sight value (shallower elevation angle = longer range)
+      lo = mid;
     }
     if (hi - lo <= 1) break;
   }
@@ -357,8 +357,8 @@ export function applyFireCorrection(
     dRangePer10Mils = Math.max(10, bestRow.dRangePer10Mils);
   }
 
-  // Increasing range (+rangeCorrectionM) requires LOWERING elevation (-elevationMils)
-  const deltaElevMils = -Math.round((rangeCorrectionM / dRangePer10Mils) * 10);
+  // Increasing range (+rangeCorrectionM) increases sight reading (+elevationMils, shallower angle)
+  const deltaElevMils = Math.round((rangeCorrectionM / dRangePer10Mils) * 10);
   const nextElevationMils = Math.max(
     MIN_ELEVATION_MILS,
     Math.min(MAX_ELEVATION_MILS, current.elevationMils + deltaElevMils)

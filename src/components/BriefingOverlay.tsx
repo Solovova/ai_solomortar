@@ -1,7 +1,7 @@
 import React from 'react';
 import { Award, Crosshair, Play, RotateCcw } from 'lucide-react';
 import { ShotRecord, TargetInfo, WeatherState } from '../simulation/types';
-import { formatMils } from '../simulation/units';
+import { formatMils, formatSightElev } from '../simulation/units';
 
 interface BriefingOverlayProps {
   phase: 'title' | 'gameover';
@@ -114,7 +114,7 @@ export const BriefingOverlay: React.FC<BriefingOverlayProps> = ({
           <div>
             <div className="text-[11px] font-sans text-[#a1aba2]">Фінальний приціл</div>
             <div className="text-xl font-bold text-[#d99b26] mt-0.5">
-              {lastShot ? formatMils(lastShot.settings.elevationMils) : '—'}
+              {lastShot ? formatSightElev(lastShot.settings.elevationMils) : '—'}
             </div>
           </div>
         </div>

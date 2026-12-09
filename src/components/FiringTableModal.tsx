@@ -3,7 +3,7 @@ import { X } from 'lucide-react';
 import { CHARGES } from '../simulation/ballistics';
 import { getFiringTableForCharge } from '../simulation/fireControl';
 import { ChargeIndex } from '../simulation/types';
-import { formatMils, sightElevToDeg } from '../simulation/units';
+import { formatSightElev, sightElevToDeg } from '../simulation/units';
 
 interface FiringTableModalProps {
   open: boolean;
@@ -42,7 +42,7 @@ export const FiringTableModal: React.FC<FiringTableModalProps> = ({
               Таблиці стрільби 120-мм міномета (ОФ-843Б)
             </h2>
             <p className="text-xs text-[#a1aba2] mt-0.5">
-              Шкала прицілу СРСР (МПМ-44М): 10-00 = 45° · 16-67 = 85° · Умови: +15°C · 750 мм рт. ст. · штиль
+              Шкала прицілу (зменшення при збільшенні кута): 1000 = 45° · 900 = 51° · 333 = 85° · Умови: +15°C · 750 мм рт. ст. · штиль
             </p>
           </div>
           <button
@@ -89,10 +89,10 @@ export const FiringTableModal: React.FC<FiringTableModalProps> = ({
             <thead>
               <tr className="border-b border-white/15 text-[#a1aba2]">
                 <th className="py-2 pr-3 font-medium">Дальність (м)</th>
-                <th className="py-2 pr-3 font-medium">Приціл (тд)</th>
+                <th className="py-2 pr-3 font-medium">Приціл (тис)</th>
                 <th className="py-2 pr-3 font-medium">Час польоту (с)</th>
                 <th className="py-2 pr-3 font-medium">Висота траєкт. (м)</th>
-                <th className="py-2 pr-3 font-medium">ΔD на 0-10 тд (м)</th>
+                <th className="py-2 pr-3 font-medium">ΔD на 0-10 тис (м)</th>
                 <th className="py-2 text-right font-medium">Дія</th>
               </tr>
             </thead>
@@ -103,7 +103,7 @@ export const FiringTableModal: React.FC<FiringTableModalProps> = ({
                     {r.rangeMeters}
                   </td>
                   <td className="py-1.5 pr-3 text-[#d99b26] font-semibold">
-                    {formatMils(r.elevationMils)}{' '}
+                    {formatSightElev(r.elevationMils)}{' '}
                     <span className="text-[10px] font-normal text-[#a1aba2]">
                       ({sightElevToDeg(r.elevationMils).toFixed(1)}°)
                     </span>

@@ -46,7 +46,7 @@ export default function App() {
   const [orientation, setOrientation] = useState<OrientationSettings>(DEFAULT_ORIENTATION);
   const [settings, setSettings] = useState<MortarSettings>({
     charge: 2,
-    elevationMils: 1300, // 13-00 = 63.0° за шкалою МПМ-44М (де 10-00 = 45°)
+    elevationMils: 700, // 07-00 = 63.0° (10-00 = 45°, 09-00 = 51°)
     goniometerMils: 3245, // ОТН 30-00 + Пр 02-45 -> дир. кут 02-45
     azimuthMils: goniometerToWorldAzimuth(
       3245,

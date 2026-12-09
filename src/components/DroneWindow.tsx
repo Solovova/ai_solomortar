@@ -201,9 +201,9 @@ export const DroneWindow: React.FC<DroneWindowProps> = ({
           </g>
         </svg>
 
-        {/* Top-left coordinate readout inside drone feed */}
+        {/* Top-left MGRS coordinate readout inside drone feed */}
         <div className="absolute top-2 left-2.5 px-2 py-0.5 rounded bg-[#111413]/80 text-[11px] font-mono-tabular text-[#eef2ee] pointer-events-none">
-          X:{grid.northX} Y:{grid.eastY} H:{grid.altH}м · {zoom}x{' '}
+          MGRS {grid.mgrs} · H:{grid.altH}м · {zoom}x{' '}
           {visionMode === 'flir' ? 'FLIR' : 'EO'}
         </div>
 

@@ -23,8 +23,8 @@ export const SHELL_DRAG_COEFF = 0.245;
 export const BASE_DRAG_FACTOR =
   (STD_AIR_DENSITY * SHELL_DRAG_COEFF * SHELL_AREA_M2) / (2 * SHELL_MASS_KG);
 
-export const MIN_ELEVATION_MILS = 1000; // 45° (Приціл МПМ-44М: 10-00)
-export const MAX_ELEVATION_MILS = 1667; // 85° (Приціл МПМ-44М: 16-67)
+export const MIN_ELEVATION_MILS = 333; // 85° (найбільший кут, найменша дальність)
+export const MAX_ELEVATION_MILS = 1000; // 45° (приціл 10-00, найбільша дальність)
 
 export const CHARGES: ChargeSpec[] = [
   { id: 0, name: 'Заряд 0 (Основний)', shortName: 'З-0', muzzleVelocity: 120, minRange: 440, maxRange: 1320 },

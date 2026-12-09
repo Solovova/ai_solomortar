@@ -6,9 +6,15 @@ export interface MortarRig {
   barrelPivot: THREE.Group; // Elevates barrel around X
   barrelRecoilGroup: THREE.Group; // Slides along barrel axis during recoil
   bipodGroup: THREE.Group; // Follows barrel elevation proportionally
-  sightHousing: THREE.Group; // MPM-44M panoramic sight
+  sightHousing: THREE.Group; // MPM-44M panoramic sight body (stays vertical)
+  sightPanoramaHead: THREE.Group; // Rotating panoramic objective head driven by goniometer
   muzzlePoint: THREE.Object3D;
-  updatePose: (elevationRad: number, azimuthRad: number, recoilMeters: number) => void;
+  updatePose: (
+    elevationRad: number,
+    azimuthRad: number,
+    recoilMeters: number,
+    goniometerRad?: number
+  ) => void;
 }
 
 /**
@@ -55,9 +61,9 @@ export function create120mmMortarRig(metalBump: THREE.CanvasTexture): MortarRig 
   });
 
   const opticGlassMat = new THREE.MeshStandardMaterial({
-    color: 0x1b4d4f,
-    roughness: 0.1,
-    metalness: 0.35,
+    color: 0x267e82,
+    roughness: 0.08,
+    metalness: 0.45,
   });
 
   // 1. Heavy Circular Corrugated Baseplate (Опорна плита) - anchored at y = 0
@@ -209,27 +215,73 @@ export function create120mmMortarRig(metalBump: THREE.CanvasTexture): MortarRig 
   sightHousing.add(sightBracket);
 
   const sightBody = new THREE.Mesh(
-    new THREE.CylinderGeometry(0.036, 0.042, 0.16, 14),
+    new THREE.CylinderGeometry(0.034, 0.04, 0.15, 16),
     oliveArmorMat
   );
-  sightBody.position.set(-0.02, 0.06, 0);
+  sightBody.position.set(-0.02, 0.055, 0);
   sightHousing.add(sightBody);
 
   const elevationDrum = new THREE.Mesh(
-    new THREE.CylinderGeometry(0.028, 0.028, 0.03, 14),
+    new THREE.CylinderGeometry(0.028, 0.028, 0.032, 16),
     brassDialMat
   );
   elevationDrum.rotation.z = Math.PI / 2;
-  elevationDrum.position.set(-0.065, 0.03, 0);
+  elevationDrum.position.set(-0.068, 0.03, 0);
   sightHousing.add(elevationDrum);
 
+  // Fixed gunner eyepiece on lower rear of sight body
+  const eyepieceTube = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.015, 0.018, 0.048, 12),
+    gunmetalSteelMat
+  );
+  eyepieceTube.rotation.x = Math.PI / 2;
+  eyepieceTube.position.set(-0.02, 0.035, 0.042);
+  sightHousing.add(eyepieceTube);
+
+  // Rotating MPM-44M Panoramic Objective Head (rotates horizontally by goniometerMils relative to barrel)
+  const sightPanoramaHead = new THREE.Group();
+  sightPanoramaHead.position.set(-0.02, 0.145, 0);
+  sightHousing.add(sightPanoramaHead);
+
+  const goniometerRing = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.039, 0.039, 0.022, 18),
+    brassDialMat
+  );
+  goniometerRing.position.set(0, -0.005, 0);
+  sightPanoramaHead.add(goniometerRing);
+
+  const panoramaTurret = new THREE.Mesh(
+    new THREE.BoxGeometry(0.054, 0.052, 0.058),
+    oliveArmorMat
+  );
+  panoramaTurret.position.set(0, 0.028, 0);
+  panoramaTurret.castShadow = true;
+  sightPanoramaHead.add(panoramaTurret);
+
+  // Forward-pointing objective barrel & optical glass along -Z in sightPanoramaHead local space
+  const objectiveHood = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.023, 0.026, 0.06, 14),
+    gunmetalSteelMat
+  );
+  objectiveHood.rotation.x = Math.PI / 2;
+  objectiveHood.position.set(0, 0.03, -0.044);
+  sightPanoramaHead.add(objectiveHood);
+
   const sightLens = new THREE.Mesh(
-    new THREE.CylinderGeometry(0.022, 0.022, 0.04, 12),
+    new THREE.CylinderGeometry(0.018, 0.018, 0.012, 14),
     opticGlassMat
   );
   sightLens.rotation.x = Math.PI / 2;
-  sightLens.position.set(-0.02, 0.12, -0.03);
-  sightHousing.add(sightLens);
+  sightLens.position.set(0, 0.03, -0.072);
+  sightPanoramaHead.add(sightLens);
+
+  // Brass collimator aiming rib on top of panoramic head showing objective look direction
+  const visorIndex = new THREE.Mesh(
+    new THREE.BoxGeometry(0.009, 0.011, 0.046),
+    brassDialMat
+  );
+  visorIndex.position.set(0, 0.058, -0.016);
+  sightPanoramaHead.add(visorIndex);
 
   // 7. Articulated Bipod Assembly (Двонога-лафет) planted forward (-Z) on ground
   const bipodGroup = new THREE.Group();
@@ -291,19 +343,26 @@ export function create120mmMortarRig(metalBump: THREE.CanvasTexture): MortarRig 
   }
 
   // Articulation updater
-  const updatePose = (elevationRad: number, azimuthRad: number, recoilMeters: number) => {
+  const updatePose = (
+    elevationRad: number,
+    azimuthRad: number,
+    recoilMeters: number,
+    goniometerRad = 0
+  ) => {
     turntable.rotation.y = -azimuthRad;
     barrelPivot.rotation.x = -(Math.PI / 2 - elevationRad);
     barrelRecoilGroup.position.y = -recoilMeters;
     // Keep sight housing upright vertically relative to world horizon
     sightHousing.rotation.x = Math.PI / 2 - elevationRad;
+    // Rotate panoramic objective head counter-clockwise by goniometer relative to barrel (-Z = 00-00)
+    sightPanoramaHead.rotation.y = goniometerRad;
     // Subtle bipod pitch follow to stay aligned with collar height
     const pitchDelta = (elevationRad - THREE.MathUtils.degToRad(60)) * 0.22;
     bipodGroup.position.z = pitchDelta * 0.35;
   };
 
   // Initialize default pose (60° elevation, North)
-  updatePose(THREE.MathUtils.degToRad(60), 0, 0);
+  updatePose(THREE.MathUtils.degToRad(60), 0, 0, 0);
 
   return {
     root,
@@ -312,6 +371,7 @@ export function create120mmMortarRig(metalBump: THREE.CanvasTexture): MortarRig 
     barrelRecoilGroup,
     bipodGroup,
     sightHousing,
+    sightPanoramaHead,
     muzzlePoint,
     updatePose,
   };

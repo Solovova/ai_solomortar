@@ -111,10 +111,12 @@ export class MortarSceneManager {
   private fog: THREE.FogExp2;
 
   // State
-  private targetMortarElevRad = sightElevToRad(1300);
+  private targetMortarElevRad = sightElevToRad(700);
   private targetMortarAzRad = 0;
-  private currentMortarElevRad = sightElevToRad(1300);
+  private targetMortarGonRad = milsToRad(3245);
+  private currentMortarElevRad = sightElevToRad(700);
   private currentMortarAzRad = 0;
+  private currentMortarGonRad = milsToRad(3245);
   private recoilOffset = 0;
 
   private cameraPreset: CameraPreset = 'firing_pos';
@@ -472,7 +474,11 @@ export class MortarSceneManager {
   public setMortarSettings(settings: MortarSettings, weather?: WeatherState): void {
     this.targetMortarElevRad = sightElevToRad(settings.elevationMils);
     this.targetMortarAzRad = milsToRad(settings.azimuthMils);
+    this.targetMortarGonRad = milsToRad(settings.goniometerMils);
 
+    if (this.cameraPreset === 'sight') {
+      this.setCameraPreset('sight');
+    }
     if (this.showTrajectoryPreview && weather) {
       this.updateTrajectoryPreview(settings, weather);
     }
@@ -514,15 +520,14 @@ export class MortarSceneManager {
       this.cameraGoalTarget.set(0.15, baseY + 0.92, -0.35);
       this.cameraTransitioning = true;
     } else if (preset === 'sight') {
+      this.mortarRig.root.updateMatrixWorld(true);
+      this.mortarRig.sightPanoramaHead.getWorldPosition(_vec3A);
       const az = this.targetMortarAzRad;
-      const backX = -Math.sin(az) * 1.1 - Math.cos(az) * 0.45;
-      const backZ = Math.cos(az) * 1.1 - Math.sin(az) * 0.45;
-      this.cameraGoalPos.set(backX, baseY + 1.48, backZ);
-      this.cameraGoalTarget.set(
-        Math.sin(az) * 4,
-        baseY + 1.42,
-        -Math.cos(az) * 4
-      );
+      // Frame the panoramic sight head close-up from behind-left of the gunner side
+      const camOffsetX = -Math.sin(az) * 0.42 - Math.cos(az) * 0.36;
+      const camOffsetZ = Math.cos(az) * 0.42 - Math.sin(az) * 0.36;
+      this.cameraGoalPos.set(_vec3A.x + camOffsetX, _vec3A.y + 0.16, _vec3A.z + camOffsetZ);
+      this.cameraGoalTarget.set(_vec3A.x, _vec3A.y - 0.02, _vec3A.z);
       this.cameraTransitioning = true;
     } else if (preset === 'target_area' && activeTarget) {
       this.cameraGoalPos.set(
@@ -549,13 +554,16 @@ export class MortarSceneManager {
     // Snap mortar to exact firing angles
     this.targetMortarElevRad = sightElevToRad(settings.elevationMils);
     this.targetMortarAzRad = milsToRad(settings.azimuthMils);
+    this.targetMortarGonRad = milsToRad(settings.goniometerMils);
     this.currentMortarElevRad = this.targetMortarElevRad;
     this.currentMortarAzRad = this.targetMortarAzRad;
+    this.currentMortarGonRad = this.targetMortarGonRad;
     this.recoilOffset = 0.14;
     this.mortarRig.updatePose(
       this.currentMortarElevRad,
       this.currentMortarAzRad,
-      this.recoilOffset
+      this.recoilOffset,
+      this.currentMortarGonRad
     );
 
     // Muzzle blast particles & transient flash illumination
@@ -640,6 +648,7 @@ export class MortarSceneManager {
     const mortarMoving =
       Math.abs(this.targetMortarElevRad - this.currentMortarElevRad) > 0.0005 ||
       Math.abs(this.targetMortarAzRad - this.currentMortarAzRad) > 0.0005 ||
+      Math.abs(this.targetMortarGonRad - this.currentMortarGonRad) > 0.0005 ||
       this.recoilOffset > 0.001 ||
       this.muzzleFlashLight.intensity > 0.05;
     const particlesAlive = this.particles.some((p) => p.active);
@@ -691,6 +700,11 @@ export class MortarSceneManager {
     if (azDiff > Math.PI) azDiff -= Math.PI * 2;
     if (azDiff < -Math.PI) azDiff += Math.PI * 2;
     this.currentMortarAzRad += azDiff * (1 - Math.exp(-9 * dt));
+    // Shortest-angle goniometer interpolation for panoramic sight head
+    let gonDiff = this.targetMortarGonRad - this.currentMortarGonRad;
+    if (gonDiff > Math.PI) gonDiff -= Math.PI * 2;
+    if (gonDiff < -Math.PI) gonDiff += Math.PI * 2;
+    this.currentMortarGonRad += gonDiff * (1 - Math.exp(-11 * dt));
     this.recoilOffset = THREE.MathUtils.damp(this.recoilOffset, 0, 12, dt);
     this.muzzleFlashLight.intensity = THREE.MathUtils.damp(
       this.muzzleFlashLight.intensity,
@@ -702,7 +716,8 @@ export class MortarSceneManager {
     this.mortarRig.updatePose(
       this.currentMortarElevRad,
       this.currentMortarAzRad,
-      this.recoilOffset
+      this.recoilOffset,
+      this.currentMortarGonRad
     );
 
     // Smooth camera preset transitions
