@@ -70,6 +70,8 @@ interface CalculatorConsoleProps {
   onToggleTrajectoryPreview: (val: boolean) => void;
   showAzimuthGrid: boolean;
   onToggleAzimuthGrid: (val: boolean) => void;
+  showMainDirection: boolean;
+  onToggleMainDirection: (val: boolean) => void;
   showOthDirection: boolean;
   onToggleOthDirection: (val: boolean) => void;
 }
@@ -96,6 +98,8 @@ export const CalculatorConsole: React.FC<CalculatorConsoleProps> = ({
   onToggleTrajectoryPreview,
   showAzimuthGrid,
   onToggleAzimuthGrid,
+  showMainDirection,
+  onToggleMainDirection,
   showOthDirection,
   onToggleOthDirection,
 }) => {
@@ -584,11 +588,15 @@ export const CalculatorConsole: React.FC<CalculatorConsoleProps> = ({
                       type="button"
                       onClick={() => updateAimPointAngle(3000)}
                       className="px-2 py-1 rounded bg-[#212825] hover:bg-[#2a332e] text-[11px] text-[#eef2ee] border border-white/10"
-                      title="Скинути кутомір на ОТН на 30-00"
+                      title="Скинути кутомір на ОТН на 30-00 (протилежно стволу)"
                     >
                       30-00
                     </button>
                   </div>
+
+                  <span className="font-mono-tabular text-[11px] text-[#38e2c4]">
+                    ОТН α: {formatMils(actualOthAzimuthMils)} ({milsToDeg(actualOthAzimuthMils).toFixed(0)}°)
+                  </span>
                 </div>
 
                 {/* Topographic + Meteo + Orientation Breakdown */}
@@ -975,14 +983,14 @@ export const CalculatorConsole: React.FC<CalculatorConsoleProps> = ({
                           onClick={() => updateAimPointAngle(3000)}
                           className="px-2 py-0.5 rounded bg-[#212825] hover:bg-[#2a332e] text-[11px] border border-white/10 text-[#eef2ee]"
                         >
-                          30-00 (Прямо)
+                          30-00 (Назад)
                         </button>
                         <button
                           type="button"
                           onClick={() => updateAimPointAngle(0)}
                           className="px-2 py-0.5 rounded bg-[#212825] hover:bg-[#2a332e] text-[11px] border border-white/10 text-[#eef2ee]"
                         >
-                          00-00 (Назад)
+                          00-00 (Прямо)
                         </button>
                         <button
                           type="button"
@@ -1158,9 +1166,9 @@ export const CalculatorConsole: React.FC<CalculatorConsoleProps> = ({
             )}
           </div>
 
-          {/* Persistent Terrain Visualization Options Bar (Items 9 & 10) */}
-          <div className="flex flex-wrap items-center justify-between gap-3 px-3.5 py-2 bg-[#151917] border-t border-white/10 text-[11px]">
-            <div className="flex flex-wrap items-center gap-4">
+          {/* Persistent Terrain Visualization Options Bar */}
+          <div className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2 bg-[#151917] border-t border-white/10 text-[11px]">
+            <div className="flex flex-wrap items-center gap-x-3.5 gap-y-1.5">
               <label className="flex items-center gap-1.5 cursor-pointer text-[#eef2ee] select-none">
                 <input
                   type="checkbox"
@@ -1169,6 +1177,18 @@ export const CalculatorConsole: React.FC<CalculatorConsoleProps> = ({
                   className="accent-[#62d47c]"
                 />
                 <span>Сітка дир. кутів (5°)</span>
+              </label>
+              <label className="flex items-center gap-1.5 cursor-pointer text-[#eef2ee] select-none">
+                <input
+                  type="checkbox"
+                  checked={showMainDirection}
+                  onChange={(e) => onToggleMainDirection(e.target.checked)}
+                  className="accent-[#f59e0b]"
+                />
+                <span>
+                  Основний Напрямок ({formatMils(orientation.mainDirectionMils)} ·{' '}
+                  {milsToDeg(orientation.mainDirectionMils).toFixed(0)}°)
+                </span>
               </label>
               <label className="flex items-center gap-1.5 cursor-pointer text-[#eef2ee] select-none">
                 <input

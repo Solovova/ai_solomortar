@@ -110,8 +110,10 @@ export class MortarSceneManager {
   private cratersGroup: THREE.Group;
   private impactRing: THREE.Mesh;
   private azimuthGridGroup: THREE.Group;
+  private mainDirectionGroup: THREE.Group;
   private othDirectionGroup: THREE.Group;
   private showAzimuthGrid = false;
+  private showMainDirection = false;
   private showOthDirection = false;
   private currentOrientation: OrientationSettings = {
     mainDirectionMils: 0,
@@ -168,7 +170,11 @@ export class MortarSceneManager {
 
   private callbacks: SceneCallbacks = {};
   private lastTickMs = performance.now();
-  private frameId = 0;
+  private loopRunning = false;
+  private wantLoop = false;
+  private loopTimerId = 0;
+  private renderRafId = 0;
+  private afterDrawTimerId = 0;
   private renderBusy = false;
   private renderDirty = false;
   private disposed = false;
@@ -328,8 +334,8 @@ export class MortarSceneManager {
     this.vegetation.updateWind(0, this.windSpeedMs, this.windDirMils);
     this.scene.add(this.vegetation.group);
 
-    // Shell & Trajectory line
-    this.shellMesh = create120mmShellMesh(shellBodyMap, 1.45, false);
+    // Shell & Trajectory line (flying shell has no propellant charge rings)
+    this.shellMesh = create120mmShellMesh(shellBodyMap, 1.45, false, false);
     this.scene.add(this.shellMesh);
 
     const lineGeo = new THREE.BufferGeometry().setFromPoints([
@@ -367,15 +373,19 @@ export class MortarSceneManager {
     this.impactRing.visible = false;
     this.scene.add(this.impactRing);
 
-    // 5-degree directional angle grid on terrain (Item 9) & actual ОТН ray (Item 10)
+    // 5-degree directional angle grid, Основний Напрямок (ОН), and Фактичний напрямок на ОТН
     this.azimuthGridGroup = this.buildAzimuthGridGroup();
     this.azimuthGridGroup.visible = this.showAzimuthGrid;
     this.scene.add(this.azimuthGridGroup);
 
+    this.mainDirectionGroup = new THREE.Group();
+    this.mainDirectionGroup.visible = this.showMainDirection;
+    this.scene.add(this.mainDirectionGroup);
+
     this.othDirectionGroup = new THREE.Group();
     this.othDirectionGroup.visible = this.showOthDirection;
     this.scene.add(this.othDirectionGroup);
-    this.rebuildOthDirectionGroup();
+    this.rebuildDirectionOverlays();
 
     // Pooled particle ring buffer (180 particles)
     const pGeo = new THREE.IcosahedronGeometry(1, 1);
@@ -606,6 +616,12 @@ export class MortarSceneManager {
     this.requestRender();
   }
 
+  public setShowMainDirection(enabled: boolean): void {
+    this.showMainDirection = enabled;
+    this.mainDirectionGroup.visible = enabled;
+    this.requestRender();
+  }
+
   public setShowOthDirection(enabled: boolean): void {
     this.showOthDirection = enabled;
     this.othDirectionGroup.visible = enabled;
@@ -620,7 +636,7 @@ export class MortarSceneManager {
       return;
     }
     this.currentOrientation = { ...orientation };
-    this.rebuildOthDirectionGroup();
+    this.rebuildDirectionOverlays();
     this.requestRender();
   }
 
@@ -784,9 +800,50 @@ export class MortarSceneManager {
     return group;
   }
 
-  private rebuildOthDirectionGroup(): void {
-    while (this.othDirectionGroup.children.length > 0) {
-      const obj = this.othDirectionGroup.children[0];
+  private rebuildDirectionOverlays(): void {
+    const ohMils = this.currentOrientation.mainDirectionMils;
+    this.rebuildSingleDirectionRay(
+      this.mainDirectionGroup,
+      ohMils,
+      0xf59e0b,
+      '#f59e0b',
+      '#fde68a',
+      'ОН',
+      7.2,
+      17.5,
+      2.7
+    );
+
+    const othAzMils = computeActualOthAzimuthMils(
+      this.currentOrientation.mainDirectionMils,
+      this.currentOrientation.aimPointAngleMils
+    );
+    this.rebuildSingleDirectionRay(
+      this.othDirectionGroup,
+      othAzMils,
+      0x38e2c4,
+      '#38e2c4',
+      '#9afae8',
+      'ОТН',
+      9.5,
+      22.5,
+      3.1
+    );
+  }
+
+  private rebuildSingleDirectionRay(
+    targetGroup: THREE.Group,
+    azimuthMils: number,
+    colorHex: number,
+    borderColor: string,
+    textColor: string,
+    tag: string,
+    arrowDist: number,
+    stakeDist: number,
+    labelOffsetY: number
+  ): void {
+    while (targetGroup.children.length > 0) {
+      const obj = targetGroup.children[0];
       if (obj instanceof THREE.Mesh || obj instanceof THREE.Line) {
         obj.geometry?.dispose();
         if (Array.isArray(obj.material)) {
@@ -798,16 +855,12 @@ export class MortarSceneManager {
         obj.material.map?.dispose();
         obj.material.dispose();
       }
-      this.othDirectionGroup.remove(obj);
+      targetGroup.remove(obj);
     }
 
-    const othAzMils = computeActualOthAzimuthMils(
-      this.currentOrientation.mainDirectionMils,
-      this.currentOrientation.aimPointAngleMils
-    );
-    const othAzRad = milsToRad(othAzMils);
-    const dx = Math.sin(othAzRad);
-    const dz = -Math.cos(othAzRad);
+    const azRad = milsToRad(azimuthMils);
+    const dx = Math.sin(azRad);
+    const dz = -Math.cos(azRad);
 
     // Terrain-hugging ray from mortar center to 145m
     const linePts: THREE.Vector3[] = [];
@@ -819,15 +872,14 @@ export class MortarSceneManager {
     }
     const lineGeo = new THREE.BufferGeometry().setFromPoints(linePts);
     const lineMat = new THREE.LineBasicMaterial({
-      color: 0x38e2c4,
+      color: colorHex,
       transparent: true,
       opacity: 0.98,
       depthWrite: false,
     });
-    this.othDirectionGroup.add(new THREE.Line(lineGeo, lineMat));
+    targetGroup.add(new THREE.Line(lineGeo, lineMat));
 
-    // Sleek flat directional chevron on the ground at r = 8.5 m
-    const arrowDist = 8.5;
+    // Sleek flat directional chevron on the ground
     const arrowX = dx * arrowDist;
     const arrowZ = dz * arrowDist;
     const arrowY = this.overlayHeightAt(arrowX, arrowZ) + 0.14;
@@ -842,7 +894,7 @@ export class MortarSceneManager {
     const arrowMesh = new THREE.Mesh(
       chevronGeo,
       new THREE.MeshBasicMaterial({
-        color: 0x38e2c4,
+        color: colorHex,
         side: THREE.DoubleSide,
         transparent: true,
         opacity: 0.92,
@@ -850,25 +902,24 @@ export class MortarSceneManager {
       })
     );
     arrowMesh.position.set(arrowX, arrowY, arrowZ);
-    arrowMesh.rotation.y = -othAzRad;
-    this.othDirectionGroup.add(arrowMesh);
+    arrowMesh.rotation.y = -azRad;
+    targetGroup.add(arrowMesh);
 
-    // Tall aiming beacon stake along actual ОТН line at r = 21 m (clear of r=13m grid labels)
-    const stakeDist = 21;
+    // Tall aiming beacon stake along line
     const stakeX = dx * stakeDist;
     const stakeZ = dz * stakeDist;
     const stakeGroundY = groundHeightAt(stakeX, stakeZ);
     const stakeMesh = new THREE.Mesh(
       new THREE.CylinderGeometry(0.055, 0.055, 2.4, 10),
-      new THREE.MeshBasicMaterial({ color: 0x38e2c4 })
+      new THREE.MeshBasicMaterial({ color: colorHex })
     );
     stakeMesh.position.set(stakeX, stakeGroundY + 1.2, stakeZ);
-    this.othDirectionGroup.add(stakeMesh);
+    targetGroup.add(stakeMesh);
 
     const ringMesh = new THREE.Mesh(
       new THREE.RingGeometry(0.45, 0.72, 24),
       new THREE.MeshBasicMaterial({
-        color: 0x38e2c4,
+        color: colorHex,
         side: THREE.DoubleSide,
         transparent: true,
         opacity: 0.85,
@@ -877,12 +928,12 @@ export class MortarSceneManager {
     );
     ringMesh.rotation.x = -Math.PI / 2;
     ringMesh.position.set(stakeX, stakeGroundY + 0.2, stakeZ);
-    this.othDirectionGroup.add(ringMesh);
+    targetGroup.add(ringMesh);
 
-    const labelText = `ОТН ${formatMils(othAzMils)} (${Math.round(milsToDeg(othAzMils))}°)`;
-    const othSprite = this.createLabelSprite(labelText, '#38e2c4', '#9afae8', 4.2, 1.05);
-    othSprite.position.set(stakeX, stakeGroundY + 3.0, stakeZ);
-    this.othDirectionGroup.add(othSprite);
+    const labelText = `${tag} ${formatMils(azimuthMils)} (${Math.round(milsToDeg(azimuthMils))}°)`;
+    const sprite = this.createLabelSprite(labelText, borderColor, textColor, 4.2, 1.05);
+    sprite.position.set(stakeX, stakeGroundY + labelOffsetY, stakeZ);
+    targetGroup.add(sprite);
   }
 
   public setCameraPreset(preset: CameraPreset, activeTarget?: TargetInfo): void {
@@ -1034,7 +1085,13 @@ export class MortarSceneManager {
   }
 
   private ensureLoopRunning(): void {
-    if (this.disposed || this.frameId !== 0) return;
+    if (this.disposed || this.loopRunning) return;
+    if (this.renderBusy) {
+      this.wantLoop = true;
+      return;
+    }
+    this.wantLoop = false;
+    this.loopRunning = true;
     this.lastTickMs = performance.now();
     this.tick();
   }
@@ -1051,12 +1108,19 @@ export class MortarSceneManager {
 
     if (this.isLoopActive()) {
       if (this.isSoftwareGl) {
-        this.afterDraw(this.tick);
+        this.afterDraw((id) => {
+          this.loopTimerId = id;
+        }, this.tick);
       } else {
-        this.frameId = requestAnimationFrame(this.tick);
+        this.loopTimerId = requestAnimationFrame(this.tick);
       }
     } else {
-      this.frameId = 0;
+      this.loopRunning = false;
+      this.loopTimerId = 0;
+      if (this.renderDirty) {
+        this.renderDirty = false;
+        this.requestRender();
+      }
     }
   };
 
@@ -1278,45 +1342,60 @@ export class MortarSceneManager {
   }
 
   public requestRender(): void {
-    if (this.disposed || this.frameId !== 0) return;
-    if (this.renderBusy) {
+    if (this.disposed) return;
+    if (this.loopRunning || this.renderBusy) {
       this.renderDirty = true;
       return;
     }
     this.renderBusy = true;
-    requestAnimationFrame(() => {
+    this.renderRafId = requestAnimationFrame(() => {
+      this.renderRafId = 0;
       if (this.disposed) return;
+      if (this.loopRunning) {
+        this.renderBusy = false;
+        return;
+      }
       this.renderDirty = false;
       this.controls.update();
       this.renderFrame();
       const done = () => {
         this.renderBusy = false;
-        if (this.renderDirty) this.requestRender();
+        if (this.disposed) return;
+        if (this.wantLoop) {
+          this.ensureLoopRunning();
+        } else if (this.renderDirty) {
+          this.renderDirty = false;
+          this.requestRender();
+        }
       };
       if (this.isSoftwareGl) {
-        this.afterDraw(done);
+        this.afterDraw((id) => {
+          this.afterDrawTimerId = id;
+        }, done);
       } else {
         done();
       }
     });
   }
 
-  private afterDraw(cb: () => void): void {
+  private afterDraw(setTimerId: (id: number) => void, cb: () => void): void {
     const gl = this.renderer.getContext() as WebGL2RenderingContext;
     const sync = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
     gl.flush();
     const poll = () => {
-      if (this.disposed) return;
+      if (this.disposed) {
+        if (sync) gl.deleteSync(sync);
+        return;
+      }
       const state = sync && gl.getSyncParameter(sync, gl.SYNC_STATUS);
       if (state === gl.UNSIGNALED) {
-        this.frameId = window.setTimeout(poll, 5);
+        setTimerId(window.setTimeout(poll, 5));
       } else {
         if (sync) gl.deleteSync(sync);
-        this.frameId = 0;
-        window.setTimeout(cb, 80);
+        setTimerId(window.setTimeout(cb, 80));
       }
     };
-    this.frameId = window.setTimeout(poll, 5);
+    setTimerId(window.setTimeout(poll, 5));
   }
 
   private handleResize = (): void => {
@@ -1330,9 +1409,15 @@ export class MortarSceneManager {
 
   private onContextLost = (e: Event): void => {
     e.preventDefault();
-    cancelAnimationFrame(this.frameId);
-    clearTimeout(this.frameId);
-    this.frameId = 0;
+    cancelAnimationFrame(this.loopTimerId);
+    cancelAnimationFrame(this.renderRafId);
+    clearTimeout(this.loopTimerId);
+    clearTimeout(this.afterDrawTimerId);
+    this.loopRunning = false;
+    this.renderBusy = false;
+    this.loopTimerId = 0;
+    this.renderRafId = 0;
+    this.afterDrawTimerId = 0;
   };
 
   private onContextRestored = (): void => {
@@ -1341,8 +1426,10 @@ export class MortarSceneManager {
 
   public dispose(): void {
     this.disposed = true;
-    cancelAnimationFrame(this.frameId);
-    clearTimeout(this.frameId);
+    cancelAnimationFrame(this.loopTimerId);
+    cancelAnimationFrame(this.renderRafId);
+    clearTimeout(this.loopTimerId);
+    clearTimeout(this.afterDrawTimerId);
     window.removeEventListener('resize', this.handleResize);
     window.removeEventListener('pointermove', this.onDronePointerMove);
     window.removeEventListener('pointerup', this.onDronePointerUp);

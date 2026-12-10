@@ -67,6 +67,7 @@ export default function App() {
   const [cameraPreset, setCameraPreset] = useState<CameraPreset>('firing_pos');
   const [trajectoryPreview, setTrajectoryPreview] = useState(false);
   const [showAzimuthGrid, setShowAzimuthGrid] = useState(false);
+  const [showMainDirection, setShowMainDirection] = useState(false);
   const [showOthDirection, setShowOthDirection] = useState(false);
 
   const [droneVisible, setDroneVisible] = useState(true);
@@ -366,6 +367,11 @@ export default function App() {
           onToggleAzimuthGrid={(val) => {
             setShowAzimuthGrid(val);
             sceneRef.current?.setShowAzimuthGrid(val);
+          }}
+          showMainDirection={showMainDirection}
+          onToggleMainDirection={(val) => {
+            setShowMainDirection(val);
+            sceneRef.current?.setShowMainDirection(val);
           }}
           showOthDirection={showOthDirection}
           onToggleOthDirection={(val) => {

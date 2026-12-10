@@ -105,7 +105,8 @@ export function createTerrainMesh(
 export function create120mmShellMesh(
   shellBodyMap: THREE.CanvasTexture,
   scaleMul = 1.0,
-  visible = false
+  visible = false,
+  includeChargeRings = true
 ): THREE.Group {
   const shell = new THREE.Group();
   shell.name = 'MortarShell120mm';
@@ -163,15 +164,17 @@ export function create120mmShellMesh(
     shell.add(ventCollar);
   }
 
-  for (let c = 0; c < 3; c++) {
-    const bag = new THREE.Mesh(
-      new THREE.TorusGeometry(0.028, 0.0095, 8, 16),
-      chargeBagMat
-    );
-    bag.rotation.x = Math.PI / 2;
-    bag.position.y = 0.145 + c * 0.024;
-    bag.castShadow = true;
-    shell.add(bag);
+  if (includeChargeRings) {
+    for (let c = 0; c < 3; c++) {
+      const bag = new THREE.Mesh(
+        new THREE.TorusGeometry(0.028, 0.0095, 8, 16),
+        chargeBagMat
+      );
+      bag.rotation.x = Math.PI / 2;
+      bag.position.y = 0.145 + c * 0.024;
+      bag.castShadow = true;
+      shell.add(bag);
+    }
   }
 
   const finShape = new THREE.Shape();

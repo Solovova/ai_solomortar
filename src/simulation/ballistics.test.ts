@@ -93,23 +93,31 @@ test('ОН (Main Direction) and ОТН (Aiming Point Angle) map accurately to fi
   assert.equal(goniometerToWorldAzimuth(gonWrap, 5900, 100), 120);
 });
 
-test('MPM-44M sight goniometer aligns objective with actual ОТН and rotates both objective & barrel when Кутомір на ОТН changes', () => {
+test('MPM-44M sight goniometer points opposite barrel at 30-00, rotates CCW with increasing reading, and moves actual ОТН marker when Кутомір на ОТН changes', () => {
   // With ОН = 00-00 (North):
-  // 30-00 -> forward (00-00), 00-00 -> backward (30-00), 15-00 -> right (15-00), 45-00 -> left (45-00)
-  assert.equal(computeActualOthAzimuthMils(0, 3000), 0);
-  assert.equal(computeActualOthAzimuthMils(0, 0), 3000);
-  assert.equal(computeActualOthAzimuthMils(0, 1500), 1500);
-  assert.equal(computeActualOthAzimuthMils(0, 4500), 4500);
+  // 30-00 -> opposite barrel (South, 30-00)
+  // 45-00 -> 90° CCW from South (East, 15-00)
+  // 00-00 -> forward along barrel (North, 00-00)
+  // 15-00 -> 90° CW from South (West, 45-00)
+  assert.equal(computeActualOthAzimuthMils(0, 3000), 3000);
+  assert.equal(computeActualOthAzimuthMils(0, 4500), 1500);
+  assert.equal(computeActualOthAzimuthMils(0, 0), 0);
+  assert.equal(computeActualOthAzimuthMils(0, 1500), 4500);
 
-  // Custom ОН = 05-00 (500), Кутомір на ОТН = 42-00 (4200) -> actual ОТН = 500 - 4200 + 3000 = 53-00 (5300)
-  assert.equal(computeActualOthAzimuthMils(500, 4200), 5300);
+  // Increasing goniometer rotates objective CCW (decreases world directional azimuth)
+  assert.equal(computeObjectiveWorldAzimuthMils(0, 3000), 3000);
+  assert.equal(computeObjectiveWorldAzimuthMils(0, 3500), 2500); // 5-00 CCW from South
+  assert.equal(computeObjectiveWorldAzimuthMils(0, 4500), 1500); // East
+
+  // Custom ОН = 05-00 (500), Кутомір на ОТН = 42-00 (4200) -> actual ОТН = 500 - 4200 = 23-00 (2300)
+  assert.equal(computeActualOthAzimuthMils(500, 4200), 2300);
 
   // When barrel is aimed at any target azimuth using worldAzimuthToGoniometer, sight objective looks at actual ОТН
   const gon = worldAzimuthToGoniometer(850, 500, 4200);
-  assert.equal(computeObjectiveWorldAzimuthMils(850, gon), 5300);
+  assert.equal(computeObjectiveWorldAzimuthMils(850, gon), 2300);
 
-  // Changing ONLY Кутомір на ОТН (30-00 -> 45-00) rotates BOTH goniometerMils (objective vs barrel)
-  // AND azimuthMils (barrel vs terrain), while keeping actual ОТН direction anchored on terrain
+  // Changing Кутомір на ОТН (30-00 -> 45-00) keeps ОН (00-00) and barrel azimuth (02-45) fixed,
+  // moves actual ОТН direction on terrain (30-00 -> 15-00), and rotates sight objective to track it
   const prevOri = { mainDirectionMils: 0, aimPointAngleMils: 3000 };
   const prevSettings = {
     charge: 2 as const,
@@ -122,14 +130,13 @@ test('MPM-44M sight goniometer aligns objective with actual ОТН and rotates b
     prevSettings,
     4500
   );
-  assert.notEqual(nextSettings.goniometerMils, prevSettings.goniometerMils);
-  assert.notEqual(nextSettings.azimuthMils, prevSettings.azimuthMils);
+  assert.equal(nextOrientation.mainDirectionMils, 0);
+  assert.equal(nextOrientation.aimPointAngleMils, 4500);
+  assert.equal(nextSettings.azimuthMils, 245);
   assert.equal(nextSettings.goniometerMils, 4745);
-  assert.equal(nextSettings.azimuthMils, 1745);
-  assert.equal(nextOrientation.mainDirectionMils, 1500);
   assert.equal(
     computeActualOthAzimuthMils(nextOrientation.mainDirectionMils, nextOrientation.aimPointAngleMils),
-    computeActualOthAzimuthMils(prevOri.mainDirectionMils, prevOri.aimPointAngleMils)
+    1500
   );
   assert.equal(
     computeObjectiveWorldAzimuthMils(nextSettings.azimuthMils, nextSettings.goniometerMils),

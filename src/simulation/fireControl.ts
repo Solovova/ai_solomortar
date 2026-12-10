@@ -21,7 +21,6 @@ import {
   WeatherState,
 } from './types';
 import {
-  computeActualOthAzimuthMils,
   computeTopographicData,
   goniometerToWorldAzimuth,
   milsToRad,
@@ -34,15 +33,15 @@ import {
 
 export const DEFAULT_ORIENTATION: OrientationSettings = {
   mainDirectionMils: 0, // 00-00 (Північ)
-  aimPointAngleMils: 3000, // 30-00 (нульова лінія прицілювання МПМ-44М — прямо по курсу ствола)
+  aimPointAngleMils: 3000, // 30-00 (точка наведення позаду міномета — у зворотньому напрямку ствола при ОН)
 };
 
 /**
- * Updates orientation and mortar settings when ONLY Кутомір на ОТН (aimPointAngleMils) changes.
- * Because the physical aiming point (ОТН) on the terrain stays anchored at its actual azimuth
- * and the current deflection from ОН is preserved, changing Кутомір на ОТН rotates BOTH:
- * - the sight objective relative to the barrel (goniometerMils), AND
- * - the mortar barrel relative to the terrain (azimuthMils).
+ * Updates orientation and mortar settings when Кутомір на ОТН (aimPointAngleMils) changes.
+ * ОН (mainDirectionMils) remains fixed on the terrain while changing Кутомір на ОТН moves
+ * the actual aiming point (ОТН) direction on the terrain (α_ОТН = ОН - Кутомір_на_ОТН).
+ * The barrel maintains its firing azimuth (and deflection from ОН), while the MPM-44M sight
+ * goniometer updates so the panoramic objective rotates to point directly at the new ОТН.
  */
 export function applyAimPointGoniometerChange(
   prevOrientation: OrientationSettings,
@@ -50,19 +49,10 @@ export function applyAimPointGoniometerChange(
   nextAimPointAngleMils: number
 ): { nextOrientation: OrientationSettings; nextSettings: MortarSettings } {
   const normalizedAimPoint = normalizeMils(nextAimPointAngleMils);
-  const actualOthMils = computeActualOthAzimuthMils(
-    prevOrientation.mainDirectionMils,
-    prevOrientation.aimPointAngleMils
-  );
-  const currentDeflection = signedMilsDelta(
-    prevSettings.azimuthMils,
-    prevOrientation.mainDirectionMils
-  );
-
-  const nextMainDirectionMils = normalizeMils(actualOthMils + normalizedAimPoint - 3000);
-  const nextGoniometerMils = normalizeMils(normalizedAimPoint + currentDeflection);
-  const nextAzimuthMils = goniometerToWorldAzimuth(
-    nextGoniometerMils,
+  const nextMainDirectionMils = normalizeMils(prevOrientation.mainDirectionMils);
+  const nextAzimuthMils = normalizeMils(prevSettings.azimuthMils);
+  const nextGoniometerMils = worldAzimuthToGoniometer(
+    nextAzimuthMils,
     nextMainDirectionMils,
     normalizedAimPoint
   );
