@@ -24,6 +24,7 @@ import {
   sightElevToRad,
 } from '../simulation/units';
 import { mortarAudio } from './audio';
+import { computeShellChaseCamera } from './chaseCamera';
 import { create120mmMortarRig, MortarRig } from './mortarModel';
 import {
   createAmmoCrateTexture,
@@ -105,6 +106,7 @@ export class MortarSceneManager {
   private mortarRig: MortarRig;
   private shellMesh: THREE.Group;
   private trajectoryLine: THREE.Line;
+  private trajectoryImpactGroup: THREE.Group;
   private terrainMat: THREE.MeshStandardMaterial;
   private heatMeshes: THREE.Mesh[] = [];
   private cratersGroup: THREE.Group;
@@ -152,6 +154,8 @@ export class MortarSceneManager {
   private cameraGoalPos = new THREE.Vector3(3.1, groundHeightAt(0, 0) + 1.62, 3.4);
   private cameraGoalTarget = new THREE.Vector3(0.15, groundHeightAt(0, 0) + 0.92, -0.35);
   private cameraTransitioning = false;
+  private followCamOffset = { x: 1.55, y: 1.05, z: 3.6 };
+  private followCamInitialized = false;
 
   // Drone camera spherical orbit around active target
   private droneCenter = new THREE.Vector3(420, groundHeightAt(420, -1590), -1590);
@@ -160,7 +164,7 @@ export class MortarSceneManager {
   private droneDistance = 88;
   private droneZoom: 1 | 2 | 4 = 1;
   private droneVisionMode: DroneVisionMode = 'eo';
-  private droneVisible = true;
+  private droneVisible = false;
   private droneDragging = false;
   private droneLastPointer = { x: 0, y: 0 };
 
@@ -354,6 +358,10 @@ export class MortarSceneManager {
     );
     this.trajectoryLine.visible = false;
     this.scene.add(this.trajectoryLine);
+
+    this.trajectoryImpactGroup = new THREE.Group();
+    this.trajectoryImpactGroup.visible = false;
+    this.scene.add(this.trajectoryImpactGroup);
 
     // Blast craters & latest impact beacon
     this.cratersGroup = new THREE.Group();
@@ -584,6 +592,7 @@ export class MortarSceneManager {
   ): void {
     this.showTrajectoryPreview = enabled;
     this.trajectoryLine.visible = enabled;
+    this.trajectoryImpactGroup.visible = enabled;
     if (enabled) {
       this.updateTrajectoryPreview(settings, weather);
     }
@@ -598,16 +607,82 @@ export class MortarSceneManager {
       this.requestRender();
       return;
     }
-    const sim = simulateTrajectory(settings, weather, { sampleIntervalSec: 0.35, dt: 0.06 });
+    const sim = simulateTrajectory(settings, weather, { sampleIntervalSec: 0.25, dt: 0.03 });
     const pts = sim.points.map((p) => new THREE.Vector3(p.x, p.y, p.z));
     this.trajectoryLine.geometry.dispose();
     this.trajectoryLine.geometry = new THREE.BufferGeometry().setFromPoints(pts);
     this.trajectoryLine.computeLineDistances();
+    this.rebuildTrajectoryImpactMarker(sim.impact);
     this.requestRender();
   }
 
+  private rebuildTrajectoryImpactMarker(impact: Vec3): void {
+    while (this.trajectoryImpactGroup.children.length > 0) {
+      const child = this.trajectoryImpactGroup.children.pop() as THREE.Object3D;
+      if ((child as THREE.Mesh).geometry) (child as THREE.Mesh).geometry.dispose();
+      const mat = (child as THREE.Mesh).material;
+      if (Array.isArray(mat)) mat.forEach((m) => m.dispose());
+      else if (mat) mat.dispose();
+    }
+
+    const lift = 0.24;
+    const ix = impact.x;
+    const iz = impact.z;
+    const iy = groundHeightAt(ix, iz) + lift;
+
+    // Bright center impact dot on the surface
+    const centerGeo = new THREE.CircleGeometry(1.15, 24);
+    centerGeo.rotateX(-Math.PI / 2);
+    const centerMat = new THREE.MeshBasicMaterial({
+      color: 0xffc13b,
+      side: THREE.DoubleSide,
+      transparent: true,
+      opacity: 0.92,
+      depthWrite: false,
+    });
+    const centerMesh = new THREE.Mesh(centerGeo, centerMat);
+    centerMesh.position.set(ix, iy + 0.04, iz);
+    this.trajectoryImpactGroup.add(centerMesh);
+
+    // Terrain-conformed outer ring
+    const ringPts: THREE.Vector3[] = [];
+    const segs = 40;
+    const ringRadius = 4.2;
+    for (let i = 0; i <= segs; i++) {
+      const a = (i / segs) * Math.PI * 2;
+      const wx = ix + Math.cos(a) * ringRadius;
+      const wz = iz + Math.sin(a) * ringRadius;
+      ringPts.push(new THREE.Vector3(wx, groundHeightAt(wx, wz) + lift, wz));
+    }
+    const ringMat = new THREE.LineBasicMaterial({
+      color: 0xf59e0b,
+      transparent: true,
+      opacity: 0.95,
+    });
+    this.trajectoryImpactGroup.add(new THREE.Line(new THREE.BufferGeometry().setFromPoints(ringPts), ringMat));
+
+    // Four terrain-conformed crosshair ticks pointing to exact impact center
+    const tickMat = new THREE.LineBasicMaterial({
+      color: 0xffc13b,
+      transparent: true,
+      opacity: 0.92,
+    });
+    for (let k = 0; k < 4; k++) {
+      const a = (k * Math.PI) / 2;
+      const dx = Math.cos(a);
+      const dz = Math.sin(a);
+      const tickPts: THREE.Vector3[] = [];
+      for (const r of [1.8, 3.8, 6.2]) {
+        const wx = ix + dx * r;
+        const wz = iz + dz * r;
+        tickPts.push(new THREE.Vector3(wx, groundHeightAt(wx, wz) + lift + 0.02, wz));
+      }
+      this.trajectoryImpactGroup.add(new THREE.Line(new THREE.BufferGeometry().setFromPoints(tickPts), tickMat.clone()));
+    }
+  }
+
   public setTimeScale(scale: number): void {
-    this.timeScale = scale;
+    this.timeScale = Math.max(0.1, Math.min(10, scale));
   }
 
   public setShowAzimuthGrid(enabled: boolean): void {
@@ -965,6 +1040,11 @@ export class MortarSceneManager {
       this.cameraTransitioning = true;
     } else if (preset === 'follow_shell') {
       this.cameraTransitioning = false;
+      this.followCamInitialized = false;
+      const prevDamping = this.controls.enableDamping;
+      this.controls.enableDamping = false;
+      this.controls.update();
+      this.controls.enableDamping = prevDamping;
     }
     this.ensureLoopRunning();
   }
@@ -1004,6 +1084,7 @@ export class MortarSceneManager {
       recoilTimer: 0.35,
       impacted: false,
     };
+    this.followCamInitialized = false;
     this.shellMesh.visible = true;
     mortarAudio.playMortarFire(settings.charge);
 
@@ -1183,6 +1264,31 @@ export class MortarSceneManager {
         shot.impacted = true;
         this.shellMesh.visible = false;
         const imp = shot.trajectory.impact;
+        if (this.cameraPreset === 'follow_shell') {
+          const finalPt = sampleTrajectoryAtTime(shot.trajectory, shot.trajectory.flightTime);
+          const chase = computeShellChaseCamera({
+            shellX: imp.x,
+            shellY: imp.y,
+            shellZ: imp.z,
+            vx: finalPt.vx,
+            vy: finalPt.vy,
+            vz: finalPt.vz,
+            fallbackAzimuthRad: this.currentMortarAzRad,
+            prevOffset: this.followCamOffset,
+            initialized: this.followCamInitialized,
+            dt,
+            groundHeightAt,
+          });
+          this.followCamOffset = chase.offset;
+          this.followCamInitialized = true;
+          this.controls.target.set(chase.target.x, chase.target.y, chase.target.z);
+          this.mainCamera.position.set(chase.position.x, chase.position.y, chase.position.z);
+          this.mainCamera.lookAt(this.controls.target);
+          const prevDamping = this.controls.enableDamping;
+          this.controls.enableDamping = false;
+          this.controls.update();
+          this.controls.enableDamping = prevDamping;
+        }
         this.spawnCrater(imp);
         this.spawnBlastParticles(imp.x, imp.y + 0.5, imp.z, 34, 2.8, true);
         mortarAudio.playImpactExplosion(1);
@@ -1201,14 +1307,24 @@ export class MortarSceneManager {
         this.shellMesh.quaternion.copy(_quat);
 
         if (this.cameraPreset === 'follow_shell') {
-          _vec3B.set(pt.vx, pt.vy, pt.vz).normalize();
-          _vec3A.set(pt.x - _vec3B.x * 3.8 + 1.35, pt.y + 1.15, pt.z - _vec3B.z * 3.8 + 1.35);
-          if (this.mainCamera.position.distanceTo(_vec3A) > 18) {
-            this.mainCamera.position.copy(_vec3A);
-          } else {
-            this.mainCamera.position.lerp(_vec3A, 1 - Math.exp(-16 * dt));
-          }
-          this.controls.target.set(pt.x, pt.y + 0.35, pt.z);
+          const chase = computeShellChaseCamera({
+            shellX: pt.x,
+            shellY: pt.y,
+            shellZ: pt.z,
+            vx: pt.vx,
+            vy: pt.vy,
+            vz: pt.vz,
+            fallbackAzimuthRad: this.currentMortarAzRad,
+            prevOffset: this.followCamOffset,
+            initialized: this.followCamInitialized,
+            dt,
+            groundHeightAt,
+          });
+          this.followCamOffset = chase.offset;
+          this.followCamInitialized = true;
+          this.controls.target.set(chase.target.x, chase.target.y, chase.target.z);
+          this.mainCamera.position.set(chase.position.x, chase.position.y, chase.position.z);
+          this.mainCamera.lookAt(this.controls.target);
         }
 
         const nowMs = performance.now();
@@ -1268,7 +1384,12 @@ export class MortarSceneManager {
       }
     }
 
-    this.controls.update();
+    const isChasingShell =
+      this.cameraPreset === 'follow_shell' &&
+      Boolean(this.activeShot && !this.activeShot.impacted);
+    if (!isChasingShell) {
+      this.controls.update();
+    }
   }
 
   private renderFrame(): void {
@@ -1436,6 +1557,15 @@ export class MortarSceneManager {
     this.renderer.domElement.removeEventListener('webglcontextlost', this.onContextLost);
     this.renderer.domElement.removeEventListener('webglcontextrestored', this.onContextRestored);
     this.attachDroneViewport(null);
+    this.trajectoryLine.geometry.dispose();
+    (this.trajectoryLine.material as THREE.Material).dispose();
+    while (this.trajectoryImpactGroup.children.length > 0) {
+      const child = this.trajectoryImpactGroup.children.pop() as THREE.Object3D;
+      if ((child as THREE.Mesh).geometry) (child as THREE.Mesh).geometry.dispose();
+      const mat = (child as THREE.Mesh).material;
+      if (Array.isArray(mat)) mat.forEach((m) => m.dispose());
+      else if (mat) mat.dispose();
+    }
     this.vegetation.dispose();
     this.sky.geometry.dispose();
     this.sky.material.dispose();

@@ -70,7 +70,7 @@ export default function App() {
   const [showMainDirection, setShowMainDirection] = useState(false);
   const [showOthDirection, setShowOthDirection] = useState(false);
 
-  const [droneVisible, setDroneVisible] = useState(true);
+  const [droneVisible, setDroneVisible] = useState(false);
   const [droneVisionMode, setDroneVisionMode] = useState<DroneVisionMode>('eo');
   const [droneZoom, setDroneZoom] = useState<1 | 2 | 4>(1);
   const [tablesOpen, setTablesOpen] = useState(false);
@@ -155,6 +155,7 @@ export default function App() {
     manager.setOrientation(orientation);
     manager.setMortarSettings(settings, weather);
     manager.setTimeScale(timeScale);
+    manager.setDroneVisible(droneVisible);
     if (droneViewportRef.current) {
       manager.attachDroneViewport(droneViewportRef.current);
     }
@@ -273,7 +274,8 @@ export default function App() {
     setPhase('playing');
     sceneRef.current?.clearCraters();
     sceneRef.current?.focusDroneOnTarget(nextTarget);
-  }, [activeTarget.id]);
+    sceneRef.current?.updateTrajectoryPreview(settings, nextWeather);
+  }, [activeTarget.id, settings]);
 
   const lastShot = shots.length > 0 ? shots[shots.length - 1] : null;
 

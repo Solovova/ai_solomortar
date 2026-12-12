@@ -103,7 +103,7 @@ export const CalculatorConsole: React.FC<CalculatorConsoleProps> = ({
   showOthDirection,
   onToggleOthDirection,
 }) => {
-  const [collapsed, setCollapsed] = useState(false);
+  const [collapsed, setCollapsed] = useState(true);
   const [activeTab, setActiveTab] = useState<ConsoleTab>('aim');
 
   // Combat mode manual calculator check inputs
@@ -495,22 +495,23 @@ export const CalculatorConsole: React.FC<CalculatorConsoleProps> = ({
 
                 {/* Speed & Trajectory Preview Row */}
                 <div className="flex flex-wrap items-center justify-between gap-3 pt-1 text-xs">
-                  <div className="flex items-center gap-2">
-                    <span className="text-[#a1aba2]">Прискорення часу польоту:</span>
-                    {[1, 2, 5].map((s) => (
-                      <button
-                        key={s}
-                        type="button"
-                        onClick={() => onTimeScaleChange(s)}
-                        className={`px-2 py-0.5 font-mono-tabular rounded border ${
-                          timeScale === s
-                            ? 'bg-[#2a332e] text-[#d99b26] border-[#d99b26]/40'
-                            : 'bg-[#212825] text-[#a1aba2] border-white/10'
-                        }`}
-                      >
-                        {s}x
-                      </button>
-                    ))}
+                  <div className="flex items-center gap-2.5 flex-1 min-w-[260px]">
+                    <label htmlFor="time-scale-slider" className="text-[#a1aba2] whitespace-nowrap">
+                      Прискорення часу польоту:
+                    </label>
+                    <input
+                      id="time-scale-slider"
+                      type="range"
+                      min={0.1}
+                      max={10}
+                      step={0.1}
+                      value={timeScale}
+                      onChange={(e) => onTimeScaleChange(Number(e.target.value))}
+                      className="w-36 sm:w-44 tactical-range"
+                    />
+                    <span className="font-mono-tabular font-semibold text-[#d99b26] min-w-[3.2rem] text-right">
+                      {timeScale.toFixed(1)}x
+                    </span>
                   </div>
 
                   {mode === 'training' && (

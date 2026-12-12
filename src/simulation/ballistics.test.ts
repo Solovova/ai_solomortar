@@ -34,6 +34,8 @@ import {
   worldAzimuthToGoniometer,
   worldToTacticalGrid,
 } from './units';
+import { groundHeightAt } from './terrain';
+import { computeShellChaseCamera } from '../engine/chaseCamera';
 
 test('60-00 mil conversions, inverted sight (1000=45°, 900=51°) scale, and formatting work accurately', () => {
   assert.equal(degToMils(90), 1500);
@@ -308,3 +310,73 @@ test('Observer fire correction converges toward target using ОН/ОТН goniome
   );
   assert.ok(exact.elevationMils >= MIN_ELEVATION_MILS && exact.elevationMils <= MAX_ELEVATION_MILS);
 });
+
+test('follow_shell chase camera moves smoothly without teleport spikes during final 2s descent', () => {
+  const settings = {
+    charge: 4 as const,
+    elevationMils: 700,
+    azimuthMils: 300,
+    goniometerMils: 3300,
+  };
+  const traj = simulateTrajectory(settings, STANDARD_WEATHER, {
+    sampleIntervalSec: 0.08,
+    dt: 0.03,
+  });
+
+  const dt = 1 / 30;
+  const timeScale = 2;
+  let offset = { x: 0, y: 0, z: 0 };
+  let initialized = false;
+  let prevPos: { x: number; y: number; z: number } | null = null;
+  let prevStepDist = 0;
+
+  for (let elapsed = 0; elapsed < traj.flightTime; elapsed += dt * timeScale) {
+    const pt = sampleTrajectoryAtTime(traj, elapsed);
+    const chase = computeShellChaseCamera({
+      shellX: pt.x,
+      shellY: pt.y,
+      shellZ: pt.z,
+      vx: pt.vx,
+      vy: pt.vy,
+      vz: pt.vz,
+      fallbackAzimuthRad: 0.3,
+      prevOffset: offset,
+      initialized,
+      dt,
+      groundHeightAt,
+    });
+    offset = chase.offset;
+    initialized = true;
+
+    const camTargetDist = Math.hypot(
+      chase.position.x - chase.target.x,
+      chase.position.y - chase.target.y,
+      chase.position.z - chase.target.z
+    );
+    assert.ok(
+      camTargetDist >= 3.8 && camTargetDist <= 6.5,
+      `Camera-to-shell distance should stay steady (~4.03m), got ${camTargetDist.toFixed(3)}m`
+    );
+    assert.ok(
+      chase.position.y >= groundHeightAt(chase.position.x, chase.position.z) + 0.74,
+      'Camera should always stay above terrain surface'
+    );
+
+    if (prevPos && traj.flightTime - elapsed <= 2.5) {
+      const stepDist = Math.hypot(
+        chase.position.x - prevPos.x,
+        chase.position.y - prevPos.y,
+        chase.position.z - prevPos.z
+      );
+      if (prevStepDist > 0) {
+        assert.ok(
+          Math.abs(stepDist - prevStepDist) < 1.5,
+          `Camera step distance changed abruptly near impact: prev=${prevStepDist.toFixed(2)}, cur=${stepDist.toFixed(2)}`
+        );
+      }
+      prevStepDist = stepDist;
+    }
+    prevPos = chase.position;
+  }
+});
+
