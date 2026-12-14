@@ -1,12 +1,12 @@
 @import "tailwindcss";
 
 :root {
-  --bg-field: #111413;
-  --bg-panel: #191e1c;
-  --bg-elevated: #212825;
-  --border-hairline: rgba(214, 224, 214, 0.12);
+  --bg-field: #101312;
+  --bg-panel: #171c1a;
+  --bg-elevated: #202724;
+  --border-hairline: rgba(226, 234, 226, 0.12);
   --text-primary: #eef2ee;
-  --text-secondary: #a1aba2;
+  --text-secondary: #9ea89f;
   --accent-amber: #d99b26;
   --accent-sage: #5ea86b;
   --accent-crimson: #dc4a38;
@@ -50,44 +50,65 @@ body,
 }
 
 ::-webkit-scrollbar-track {
-  background: rgba(17, 20, 19, 0.6);
+  background: rgba(16, 19, 18, 0.65);
 }
 
 ::-webkit-scrollbar-thumb {
-  background: rgba(161, 171, 162, 0.25);
+  background: rgba(158, 168, 159, 0.28);
   border-radius: 3px;
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background: rgba(217, 155, 38, 0.5);
+  background: rgba(217, 155, 38, 0.55);
 }
 
-/* Range input styling */
+/* Precision tactical range input */
 input[type='range'].tactical-range {
   -webkit-appearance: none;
   appearance: none;
-  height: 6px;
-  border-radius: 3px;
-  background: #2c3531;
+  height: 5px;
+  border-radius: 2px;
+  background: linear-gradient(90deg, #2b3430 0%, #37423d 100%);
+  border: 1px solid rgba(255, 255, 255, 0.08);
   outline: none;
+  cursor: pointer;
 }
 
 input[type='range'].tactical-range::-webkit-slider-thumb {
   -webkit-appearance: none;
   appearance: none;
-  width: 16px;
-  height: 16px;
-  border-radius: 3px;
-  background: #d99b26;
-  border: 1px solid #111413;
+  width: 15px;
+  height: 15px;
+  border-radius: 2px;
+  background: #e2a42f;
+  border: 1px solid #101312;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.5);
   cursor: pointer;
+  transition: transform 0.12s ease, background-color 0.12s ease;
+}
+
+input[type='range'].tactical-range::-webkit-slider-thumb:hover {
+  background: #f0b33e;
+  transform: scale(1.08);
 }
 
 input[type='range'].tactical-range::-moz-range-thumb {
-  width: 16px;
-  height: 16px;
-  border-radius: 3px;
-  background: #d99b26;
-  border: 1px solid #111413;
+  width: 15px;
+  height: 15px;
+  border-radius: 2px;
+  background: #e2a42f;
+  border: 1px solid #101312;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.5);
   cursor: pointer;
+}
+
+/* FLIR scanline overlay (pure CSS, zero backdrop-filter) */
+.flir-scanlines {
+  background-image: repeating-linear-gradient(
+    to bottom,
+    rgba(255, 255, 255, 0) 0px,
+    rgba(255, 255, 255, 0) 2px,
+    rgba(0, 0, 0, 0.14) 3px,
+    rgba(0, 0, 0, 0.14) 4px
+  );
 }

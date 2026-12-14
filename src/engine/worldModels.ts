@@ -16,6 +16,19 @@ export interface FiringPositionTextures {
   camoNetMap: THREE.CanvasTexture;
   stakeTexture: THREE.CanvasTexture;
   contactShadowTex: THREE.CanvasTexture;
+  sightScaleTex: THREE.CanvasTexture;
+  tabletScreenTex: THREE.CanvasTexture;
+}
+
+export interface TerrainHandle {
+  mesh: THREE.Mesh;
+  material: THREE.MeshStandardMaterial;
+  updateShader: (timeSec: number, windX: number, windZ: number, flir: boolean) => void;
+}
+
+export interface FiringPositionHandle {
+  group: THREE.Group;
+  updateWind: (timeSec: number, windStrength: number) => void;
 }
 
 function createRng(seedInit: number) {
@@ -27,28 +40,43 @@ function createRng(seedInit: number) {
 }
 
 /**
- * Builds the continuous 6400m x 6400m rolling steppe terrain mesh with biome vertex shading.
+ * Builds an adaptive-density 6400m x 6400m rolling steppe terrain mesh with
+ * world-space UVs, biome vertex colors, and a custom GLSL shader that adds
+ * multi-scale macro variation, dirt tracks, and drifting cloud shadows.
  */
 export function createTerrainMesh(
   terrainMap: THREE.CanvasTexture,
-  bumpMap: THREE.CanvasTexture
-): { mesh: THREE.Mesh; material: THREE.MeshStandardMaterial } {
-  const width = 6400;
-  const depth = 6400;
-  const segs = 200;
-  const geo = new THREE.PlaneGeometry(width, depth, segs, segs);
+  bumpMap: THREE.CanvasTexture,
+  roughnessMap: THREE.CanvasTexture
+): TerrainHandle {
+  const segs = 230;
+  const geo = new THREE.PlaneGeometry(1, 1, segs, segs);
   geo.rotateX(-Math.PI / 2);
-  geo.translate(0, 0, -1400);
 
   const pos = geo.attributes.position;
+  const uv = geo.attributes.uv;
+
   for (let i = 0; i < pos.count; i++) {
-    const x = pos.getX(i);
-    const z = pos.getZ(i);
-    pos.setY(i, groundHeightAt(x, z));
+    // Original plane spans x in [-0.5..0.5], z in [-0.5..0.5]
+    const ux = pos.getX(i) * 2; // -1..1
+    const vz = pos.getZ(i) * 2; // -1..1
+
+    // Nonlinear warp concentrates high mesh resolution around firing pit & mid-range corridor
+    const wx = Math.sign(ux) * Math.pow(Math.abs(ux), 1.65) * 3200;
+    const wz =
+      vz < 0
+        ? -Math.pow(Math.abs(vz), 1.60) * 4600
+        : Math.pow(vz, 1.65) * 1800;
+
+    const wy = groundHeightAt(wx, wz);
+    pos.setXYZ(i, wx, wy, wz);
+
+    // Uniform world-space UVs so CanvasTexture texel density never stretches
+    uv.setXY(i, (wx + 3200) / 6400, (wz + 4600) / 6400);
   }
   geo.computeVertexNormals();
 
-  // Biome vertex color tinting (soil near pit/track, lush valley olive, ochre hilltop ridges)
+  // Biome vertex color tinting (compacted soil near pit, lush valley olive, warm ochre ridges)
   const norm = geo.attributes.normal;
   const colors = new Float32Array(pos.count * 3);
   const col = new THREE.Color();
@@ -59,22 +87,18 @@ export function createTerrainMesh(
     const ny = norm.getY(i);
     const dist = Math.hypot(x, z);
 
-    // Base neutral white multiplier for map texture
-    col.setRGB(0.96, 0.98, 0.92);
+    col.setRGB(0.92, 0.94, 0.87);
 
-    // Sun-warmed dry steppe grass on higher elevations & steep ridges
     const ridgeFactor = THREE.MathUtils.clamp((y - 122) / 26, 0, 1);
     const slopeFactor = THREE.MathUtils.clamp((0.975 - ny) * 14, 0, 1);
-    col.lerp(new THREE.Color(0xb6a97c), Math.max(ridgeFactor * 0.45, slopeFactor * 0.55));
+    col.lerp(new THREE.Color(0xa89a70), Math.max(ridgeFactor * 0.48, slopeFactor * 0.58));
 
-    // Cooler deeper olive-green in low valleys
     const valleyFactor = THREE.MathUtils.clamp((116 - y) / 20, 0, 1);
-    col.lerp(new THREE.Color(0x7c8f5c), valleyFactor * 0.42);
+    col.lerp(new THREE.Color(0x637548), valleyFactor * 0.44);
 
-    // Compacted earth apron immediately around firing pit
-    if (dist < 16) {
-      const pitBlend = 1 - THREE.MathUtils.smoothstep(dist, 5, 16);
-      col.lerp(new THREE.Color(0x9b8f74), pitBlend * 0.55);
+    if (dist < 18) {
+      const pitBlend = 1 - THREE.MathUtils.smoothstep(dist, 5, 18);
+      col.lerp(new THREE.Color(0x84775f), pitBlend * 0.62);
     }
 
     colors[i * 3] = col.r;
@@ -83,20 +107,122 @@ export function createTerrainMesh(
   }
   geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
 
+  const terrainUniforms = {
+    uTime: { value: 0 },
+    uWindX: { value: 0.7 },
+    uWindZ: { value: -0.7 },
+    uFlir: { value: 0 },
+  };
+
   const material = new THREE.MeshStandardMaterial({
     color: 0xffffff,
     map: terrainMap,
     bumpMap,
-    bumpScale: 0.65,
+    bumpScale: 0.72,
+    roughnessMap,
     vertexColors: true,
-    roughness: 0.93,
+    roughness: 0.94,
     metalness: 0.02,
   });
+
+  material.onBeforeCompile = (shader) => {
+    shader.uniforms.uTime = terrainUniforms.uTime;
+    shader.uniforms.uWindX = terrainUniforms.uWindX;
+    shader.uniforms.uWindZ = terrainUniforms.uWindZ;
+    shader.uniforms.uFlir = terrainUniforms.uFlir;
+
+    shader.vertexShader = shader.vertexShader
+      .replace(
+        '#include <common>',
+        `#include <common>
+         varying vec3 vTerrainWorldPos;`
+      )
+      .replace(
+        '#include <worldpos_vertex>',
+        `#include <worldpos_vertex>
+         vTerrainWorldPos = (modelMatrix * vec4(transformed, 1.0)).xyz;`
+      );
+
+    shader.fragmentShader = shader.fragmentShader
+      .replace(
+        '#include <common>',
+        `#include <common>
+         varying vec3 vTerrainWorldPos;
+         uniform float uTime;
+         uniform float uWindX;
+         uniform float uWindZ;
+         uniform float uFlir;
+
+         float hash21(vec2 p) {
+           p = fract(p * vec2(123.34, 456.21));
+           p += dot(p, p + 45.32);
+           return fract(p.x * p.y);
+         }
+         float vnoise(vec2 p) {
+           vec2 i = floor(p);
+           vec2 f = fract(p);
+           vec2 u = f * f * (3.0 - 2.0 * f);
+           return mix(
+             mix(hash21(i), hash21(i + vec2(1.0, 0.0)), u.x),
+             mix(hash21(i + vec2(0.0, 1.0)), hash21(i + vec2(1.0, 1.0)), u.x),
+             u.y
+           );
+         }`
+      )
+      .replace(
+        '#include <color_fragment>',
+        `#include <color_fragment>
+         // Multi-scale macro patch modulation to eliminate distant grass tiling
+         float macro = vnoise(vTerrainWorldPos.xz * 0.0085);
+         float meso = vnoise(vTerrainWorldPos.xz * 0.038);
+         float detail = vnoise(vTerrainWorldPos.xz * 0.24);
+
+         vec3 dryStraw = vec3(0.70, 0.64, 0.43);
+         vec3 lushMeadow = vec3(0.39, 0.48, 0.29);
+         vec3 darkLoam = vec3(0.33, 0.29, 0.21);
+
+         float patchMix = smoothstep(0.28, 0.76, macro * 0.65 + meso * 0.35);
+         vec3 biomeMod = mix(lushMeadow, dryStraw, patchMix);
+         biomeMod = mix(biomeMod, darkLoam, smoothstep(0.66, 0.92, detail) * 0.24);
+
+         // Subtle winding convoy track in target valley
+         float roadCurveX = 920.0 * smoothstep(-3200.0, -400.0, -vTerrainWorldPos.z) * 0.0 + (vTerrainWorldPos.z * -0.295 + sin(vTerrainWorldPos.z * 0.0025) * 85.0);
+         float roadDist = abs(vTerrainWorldPos.x - roadCurveX);
+         float roadMask = (1.0 - smoothstep(3.2, 11.5, roadDist)) * smoothstep(-420.0, -850.0, vTerrainWorldPos.z) * (1.0 - smoothstep(-3250.0, -3500.0, vTerrainWorldPos.z));
+
+         if (uFlir < 0.5) {
+           diffuseColor.rgb *= mix(vec3(0.86), biomeMod * 1.68, 0.48);
+           diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.38, 0.32, 0.24), roadMask * 0.58);
+
+           // Drifting cumulus cloud shadow dapples across the steppe hills
+           vec2 cloudUv = vTerrainWorldPos.xz * 0.0024 - vec2(uWindX, uWindZ) * uTime * 0.018;
+           float c1 = vnoise(cloudUv);
+           float c2 = vnoise(cloudUv * 2.1 + 4.3);
+           float cloudShadow = smoothstep(0.40, 0.76, c1 * 0.68 + c2 * 0.32);
+           float pitFade = smoothstep(14.0, 48.0, length(vTerrainWorldPos.xz));
+           diffuseColor.rgb *= 1.0 - cloudShadow * 0.22 * pitFade;
+         } else {
+           // FLIR thermal contrast on terrain tracks & ridges
+           diffuseColor.rgb *= 0.85 + 0.25 * patchMix;
+           diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.58, 0.62, 0.60), roadMask * 0.45);
+         }`
+      );
+  };
 
   const mesh = new THREE.Mesh(geo, material);
   mesh.receiveShadow = true;
   mesh.name = 'SteppeTerrain';
-  return { mesh, material };
+
+  return {
+    mesh,
+    material,
+    updateShader: (timeSec, windX, windZ, flir) => {
+      terrainUniforms.uTime.value = timeSec;
+      terrainUniforms.uWindX.value = windX;
+      terrainUniforms.uWindZ.value = windZ;
+      terrainUniforms.uFlir.value = flir ? 1 : 0;
+    },
+  };
 }
 
 /**
@@ -114,23 +240,23 @@ export function create120mmShellMesh(
   const bodyMat = new THREE.MeshStandardMaterial({
     color: 0xffffff,
     map: shellBodyMap,
-    roughness: 0.42,
-    metalness: 0.48,
+    roughness: 0.40,
+    metalness: 0.52,
   });
   const gunmetalMat = new THREE.MeshStandardMaterial({
     color: 0x2a2f30,
-    roughness: 0.34,
-    metalness: 0.82,
+    roughness: 0.32,
+    metalness: 0.84,
   });
   const steelMat = new THREE.MeshStandardMaterial({
-    color: 0xb7bdc0,
-    roughness: 0.24,
-    metalness: 0.9,
+    color: 0xbac0c3,
+    roughness: 0.22,
+    metalness: 0.92,
   });
   const brassMat = new THREE.MeshStandardMaterial({
-    color: 0xc2933b,
-    roughness: 0.28,
-    metalness: 0.88,
+    color: 0xc5953c,
+    roughness: 0.26,
+    metalness: 0.90,
   });
   const chargeBagMat = new THREE.MeshStandardMaterial({
     color: 0xe6dec8,
@@ -213,7 +339,7 @@ export function create120mmShellMesh(
     new THREE.Vector2(0.035, 0.58),
     new THREE.Vector2(0.025, 0.62),
   ];
-  const warheadGeo = new THREE.LatheGeometry(pts, 20);
+  const warheadGeo = new THREE.LatheGeometry(pts, 22);
   const warhead = new THREE.Mesh(warheadGeo, bodyMat);
   warhead.castShadow = true;
   warhead.receiveShadow = true;
@@ -268,11 +394,10 @@ function createPinchedSandbagGeometry(): THREE.BufferGeometry {
     let y = pos.getY(i);
     let z = pos.getZ(i);
 
-    const nx = x / 0.32; // -1..1
-    const ny = y / 0.095; // -1..1
-    const nz = z / 0.17; // -1..1
+    const nx = x / 0.32;
+    const ny = y / 0.095;
+    const nz = z / 0.17;
 
-    // Round off pillow crown & bottom bulge
     const dome = Math.max(0, 1 - nx * nx * 0.45 - nz * nz * 0.35);
     if (ny > 0) {
       y *= 0.65 + 0.5 * dome;
@@ -280,11 +405,9 @@ function createPinchedSandbagGeometry(): THREE.BufferGeometry {
       y *= 0.85 + 0.15 * dome;
     }
 
-    // Pinch stitched ends (nx -> ±1) & gather cloth corners slightly
     const endPinch = Math.pow(Math.abs(nx), 2.4);
     y *= 1 - endPinch * 0.45;
     z *= 1 - endPinch * 0.24;
-    // Slight middle sag
     x *= 1 + (1 - Math.abs(nx)) * 0.04;
 
     pos.setXYZ(i, x, y, z);
@@ -293,15 +416,8 @@ function createPinchedSandbagGeometry(): THREE.BufferGeometry {
   return geo;
 }
 
-/**
- * Builds an organic U-shaped earthen berm parapet with vertex-colored soil-to-sod transition.
- */
-function createOrganicBermMesh(
-  pitEarthBump: THREE.CanvasTexture
-): THREE.Mesh {
-  // Angular span leaves South (+Z, angle = PI/2 in atan2(z, x) / Lathe) open as crew entrance
-  // Let's build explicit polar grid so we get crisp vertex colors & organic displacement
-  const angularSteps = 56;
+function createOrganicBermMesh(pitEarthBump: THREE.CanvasTexture): THREE.Mesh {
+  const angularSteps = 64;
   const profilePts: [number, number][] = [
     [2.68, 0.0],
     [2.82, 0.46],
@@ -312,23 +428,22 @@ function createOrganicBermMesh(
     [5.65, 0.0],
   ];
   const radialSteps = profilePts.length;
-  const startAng = Math.PI * 0.69; // South-West edge of entrance
-  const sweepAng = Math.PI * 1.62; // wraps West -> North -> East -> South-East
+  const startAng = Math.PI * 0.69;
+  const sweepAng = Math.PI * 1.62;
 
   const positions: number[] = [];
   const uvs: number[] = [];
   const colors: number[] = [];
   const indices: number[] = [];
 
-  const soilCol = new THREE.Color(0x5b4d38);
-  const crestCol = new THREE.Color(0x63553e);
-  const sodCol = new THREE.Color(0x4d5837);
+  const soilCol = new THREE.Color(0x4d402e);
+  const crestCol = new THREE.Color(0x574a35);
+  const sodCol = new THREE.Color(0x444e2f);
   const c = new THREE.Color();
 
   for (let a = 0; a <= angularSteps; a++) {
     const u = a / angularSteps;
     const theta = startAng + u * sweepAng;
-    // Taper berm smoothly down to ground level at the two South entrance ends
     const endTaper = Math.sin(Math.min(1, Math.min(u, 1 - u) * 7.5) * (Math.PI / 2));
 
     for (let p = 0; p < radialSteps; p++) {
@@ -338,9 +453,7 @@ function createOrganicBermMesh(
         Math.cos(theta * 13 - p * 0.8) * 0.035;
       const r = baseR + (p === 0 || p === radialSteps - 1 ? 0 : noise * 0.7);
       const h =
-        baseH === 0
-          ? 0
-          : Math.max(0.02, (baseH + noise * 0.45) * endTaper);
+        baseH === 0 ? 0 : Math.max(0.02, (baseH + noise * 0.45) * endTaper);
 
       const x = Math.cos(theta) * r;
       const z = Math.sin(theta) * r;
@@ -391,30 +504,31 @@ function createOrganicBermMesh(
 }
 
 /**
- * Builds the fortified 120mm Mortar Firing Position (ОГП):
- * - Compacted dugout dirt floor with South entry path & wheel/boot tracks
- * - Organic sculpted U-shaped earthen berm with soil-to-sod transition
- * - Timber log & vertical-stake trench revetment walls lining the pit interior
- * - 3 staggered courses of pinched burlap sandbags on parapet crest
- * - Dug-in covered ammunition bunker niche with roof logs, tarp, sandbags & crates
- * - Crew duckboards, open/closed 120mm ОФ-843Б crates, ready rack, charge canisters, bore ramrod, field phone
- * - Guy-roped woodland camouflage net canopy on rough-bark poles
- * - PAB-2M aiming circle (Бусоль) on tripod + carrying case + 2 aiming stakes
+ * Builds the fortified 120mm Mortar Firing Position (ОГП) with wind-fluttering camo net
+ * and illuminated tactical crew tablet.
  */
-export function createFiringPositionProps(tex: FiringPositionTextures): THREE.Group {
+export function createFiringPositionProps(tex: FiringPositionTextures): {
+  group: THREE.Group;
+  updateWind: (timeSec: number, windStrength: number) => void;
+} {
   const group = new THREE.Group();
   const baseY = groundHeightAt(0, 0);
   group.position.set(0, baseY, 0);
   const rand = createRng(773);
 
+  const camoUniforms = {
+    uTime: { value: 0 },
+    uWind: { value: 0.4 },
+  };
+
   // 1. Compacted dug-out pit floor + South crew trail
   const pitFloor = new THREE.Mesh(
-    new THREE.CircleGeometry(6.8, 48),
+    new THREE.CircleGeometry(6.8, 56),
     new THREE.MeshStandardMaterial({
       color: 0xffffff,
       map: tex.pitEarthMap,
       bumpMap: tex.pitEarthBump,
-      bumpScale: 0.1,
+      bumpScale: 0.11,
       roughness: 0.96,
       metalness: 0.0,
     })
@@ -424,7 +538,6 @@ export function createFiringPositionProps(tex: FiringPositionTextures): THREE.Gr
   pitFloor.receiveShadow = true;
   group.add(pitFloor);
 
-  // Subtle compacted dirt path extending South (+Z) from entrance
   const entryPath = new THREE.Mesh(
     new THREE.PlaneGeometry(2.4, 9.5),
     new THREE.MeshStandardMaterial({
@@ -461,8 +574,8 @@ export function createFiringPositionProps(tex: FiringPositionTextures): THREE.Gr
   });
   const ironMat = new THREE.MeshStandardMaterial({
     color: 0x262925,
-    roughness: 0.45,
-    metalness: 0.72,
+    roughness: 0.42,
+    metalness: 0.76,
   });
 
   const segCount = 16;
@@ -518,7 +631,7 @@ export function createFiringPositionProps(tex: FiringPositionTextures): THREE.Gr
   wallLogs.computeBoundingSphere();
   group.add(wallLogs);
 
-  // 4. Timber Duckboard Crew Floor Planks with Cross-Battens (Трапи)
+  // 4. Timber Duckboard Crew Floor Planks (Трапи)
   for (const [dx, dz, rotY] of [
     [-1.16, 0.55, 0.1],
     [1.14, 0.58, -0.12],
@@ -533,7 +646,6 @@ export function createFiringPositionProps(tex: FiringPositionTextures): THREE.Gr
     group.add(board);
   }
 
-  // Helper for soft ambient contact shadows under grounded equipment
   const addContactShadow = (sx: number, sz: number, w: number, d: number, y = 0.036, op = 0.55) => {
     const disc = new THREE.Mesh(
       new THREE.PlaneGeometry(w, d),
@@ -559,7 +671,7 @@ export function createFiringPositionProps(tex: FiringPositionTextures): THREE.Gr
     color: 0xffffff,
     map: tex.sandbagMap,
     bumpMap: tex.sandbagBump,
-    bumpScale: 0.055,
+    bumpScale: 0.06,
     roughness: 0.95,
     metalness: 0.0,
   });
@@ -600,12 +712,11 @@ export function createFiringPositionProps(tex: FiringPositionTextures): THREE.Gr
     }
   }
 
-  // Protective roof sandbags aligned cleanly over the dug-in ammunition niche
   const nicheCos = Math.cos(-0.35);
   const nicheSin = Math.sin(-0.35);
   for (let nb = 0; nb < nicheExtraBags; nb++) {
-    const row = Math.floor(nb / 4); // 0..2
-    const colIdx = nb % 4; // 0..3
+    const row = Math.floor(nb / 4);
+    const colIdx = nb % 4;
     const lx = (row - 1) * 0.42;
     const lz = (colIdx - 1.5) * 0.38;
     const wx = 2.26 + lx * nicheCos + lz * nicheSin;
@@ -638,7 +749,6 @@ export function createFiringPositionProps(tex: FiringPositionTextures): THREE.Gr
     post.castShadow = true;
     niche.add(post);
   }
-  // Timber roof cross-beams
   for (let b = -3; b <= 3; b++) {
     const beam = new THREE.Mesh(new THREE.CylinderGeometry(0.055, 0.06, 1.55, 8), logMat);
     beam.rotation.z = Math.PI / 2;
@@ -646,7 +756,6 @@ export function createFiringPositionProps(tex: FiringPositionTextures): THREE.Gr
     beam.castShadow = true;
     niche.add(beam);
   }
-  // Waterproof tarpaulin overhang
   const tarp = new THREE.Mesh(
     new THREE.BoxGeometry(1.56, 0.03, 1.72),
     new THREE.MeshStandardMaterial({
@@ -660,11 +769,10 @@ export function createFiringPositionProps(tex: FiringPositionTextures): THREE.Gr
   tarp.castShadow = true;
   niche.add(tarp);
 
-  // Ammo crates stacked neatly inside the covered shelter
   const crateMat = new THREE.MeshStandardMaterial({
     color: 0xffffff,
     map: tex.ammoCrateMap,
-    roughness: 0.82,
+    roughness: 0.80,
     metalness: 0.06,
   });
   for (let c = 0; c < 2; c++) {
@@ -679,7 +787,6 @@ export function createFiringPositionProps(tex: FiringPositionTextures): THREE.Gr
       niche.add(strap);
     }
   }
-  // Cylindrical bakelite/cardboard propellant canisters stacked next to crates
   const tubeMat = new THREE.MeshStandardMaterial({
     color: 0x3a3228,
     roughness: 0.65,
@@ -694,7 +801,7 @@ export function createFiringPositionProps(tex: FiringPositionTextures): THREE.Gr
   }
   group.add(niche);
 
-  // 7. Open Ammo Crate in Loader Foreground with 2 Horizontal 120mm Shells + Propellant Tubes
+  // 7. Open Ammo Crate in Loader Foreground with 2 Horizontal 120mm Shells
   const openCrate = new THREE.Group();
   openCrate.position.set(1.22, 0.02, 1.15);
   openCrate.rotation.y = -0.42;
@@ -757,7 +864,7 @@ export function createFiringPositionProps(tex: FiringPositionTextures): THREE.Gr
   }
   group.add(readyRack);
 
-  // Tactical Field Phone / Tablet Case resting on closed side crate
+  // Tactical Field Radio + Illuminated Kropyva Map Tablet Case resting on side crate
   const commCrate = new THREE.Group();
   commCrate.position.set(-1.18, 0.02, 1.85);
   commCrate.rotation.y = 0.42;
@@ -766,19 +873,46 @@ export function createFiringPositionProps(tex: FiringPositionTextures): THREE.Gr
   smallBox.castShadow = true;
   smallBox.receiveShadow = true;
   commCrate.add(smallBox);
+
   const radioCase = new THREE.Mesh(
-    new THREE.BoxGeometry(0.24, 0.09, 0.18),
-    new THREE.MeshStandardMaterial({ color: 0x2a2e28, roughness: 0.55, metalness: 0.2 })
+    new THREE.BoxGeometry(0.24, 0.08, 0.18),
+    new THREE.MeshStandardMaterial({ color: 0x262b25, roughness: 0.55, metalness: 0.22 })
   );
-  radioCase.position.set(0, 0.32, 0);
-  radioCase.rotation.y = 0.2;
+  radioCase.position.set(-0.08, 0.32, 0.02);
+  radioCase.rotation.y = 0.18;
   commCrate.add(radioCase);
-  const antenna = new THREE.Mesh(new THREE.CylinderGeometry(0.004, 0.006, 0.52, 6), ironMat);
-  antenna.position.set(-0.08, 0.58, -0.04);
+
+  // Glowing ruggedized tactical tablet resting next to field radio
+  const tabletBody = new THREE.Mesh(
+    new THREE.BoxGeometry(0.22, 0.022, 0.17),
+    new THREE.MeshStandardMaterial({ color: 0x1b1e1c, roughness: 0.48, metalness: 0.35 })
+  );
+  tabletBody.position.set(0.14, 0.295, -0.02);
+  tabletBody.rotation.y = -0.25;
+  commCrate.add(tabletBody);
+
+  const tabletScreen = new THREE.Mesh(
+    new THREE.PlaneGeometry(0.19, 0.14),
+    new THREE.MeshStandardMaterial({
+      color: 0xffffff,
+      map: tex.tabletScreenTex,
+      emissive: 0xffffff,
+      emissiveMap: tex.tabletScreenTex,
+      emissiveIntensity: 0.85,
+      roughness: 0.2,
+    })
+  );
+  tabletScreen.rotation.x = -Math.PI / 2;
+  tabletScreen.rotation.z = -0.25;
+  tabletScreen.position.set(0.14, 0.308, -0.02);
+  commCrate.add(tabletScreen);
+
+  const antenna = new THREE.Mesh(new THREE.CylinderGeometry(0.004, 0.006, 0.56, 6), ironMat);
+  antenna.position.set(-0.16, 0.60, -0.02);
   commCrate.add(antenna);
   group.add(commCrate);
 
-  // 8. Flank Camouflage Net Canopy with Angled Guy-Ropes & Ground Pegs
+  // 8. Flank Camouflage Net Canopy with Wind-Fluttering Shader & Angled Guy-Ropes
   const camoCanopy = new THREE.Group();
   camoCanopy.position.set(-2.35, 0, 0.18);
   camoCanopy.rotation.y = 0.22;
@@ -801,7 +935,6 @@ export function createFiringPositionProps(tex: FiringPositionTextures): THREE.Gr
     pole.castShadow = true;
     camoCanopy.add(pole);
 
-    // Guy-rope staked outward from outer poles
     if (px < 0) {
       const pegX = px - 0.85;
       const pegZ = pz + (pz < 0 ? -0.45 : 0.45);
@@ -823,7 +956,7 @@ export function createFiringPositionProps(tex: FiringPositionTextures): THREE.Gr
     }
   }
 
-  const netGeo = new THREE.PlaneGeometry(canopyW, canopyD, 12, 12);
+  const netGeo = new THREE.PlaneGeometry(canopyW, canopyD, 16, 16);
   netGeo.rotateX(-Math.PI / 2);
   const netPos = netGeo.attributes.position;
   for (let i = 0; i < netPos.count; i++) {
@@ -841,13 +974,30 @@ export function createFiringPositionProps(tex: FiringPositionTextures): THREE.Gr
     roughness: 0.92,
     metalness: 0.02,
   });
+  netMat.onBeforeCompile = (shader) => {
+    shader.uniforms.uTime = camoUniforms.uTime;
+    shader.uniforms.uWind = camoUniforms.uWind;
+    shader.vertexShader = shader.vertexShader
+      .replace(
+        '#include <common>',
+        `#include <common>
+         uniform float uTime;
+         uniform float uWind;`
+      )
+      .replace(
+        '#include <begin_vertex>',
+        `#include <begin_vertex>
+         float edgeMask = clamp((abs(position.x) + abs(position.z)) * 0.28, 0.0, 1.0);
+         float ripple = sin(uTime * 2.8 + position.x * 3.1 + position.z * 2.4) * 0.022 * uWind;
+         transformed.y += ripple * edgeMask;`
+      );
+  };
   const netMesh = new THREE.Mesh(netGeo, netMat);
   netMesh.position.set(0, canopyH, 0);
   netMesh.castShadow = true;
   camoCanopy.add(netMesh);
 
-  // Draped outer West camo side skirt hanging down along the flank poles
-  const sideSkirt = new THREE.Mesh(new THREE.PlaneGeometry(canopyD, 1.15), netMat);
+  const sideSkirt = new THREE.Mesh(new THREE.PlaneGeometry(canopyD, 1.15, 10, 6), netMat);
   sideSkirt.position.set(-canopyW * 0.5 - 0.24, canopyH - 0.52, 0);
   sideSkirt.rotation.y = Math.PI / 2;
   sideSkirt.rotation.x = 0.42;
@@ -855,7 +1005,7 @@ export function createFiringPositionProps(tex: FiringPositionTextures): THREE.Gr
   camoCanopy.add(sideSkirt);
   group.add(camoCanopy);
 
-  // 9. PAB-2M Aiming Circle (Бусоль) on Tripod + Carrying Case
+  // 9. PAB-2M Aiming Circle (Бусоль) on Tripod + Graduated Ring + Carrying Case
   const bussole = new THREE.Group();
   bussole.position.set(-1.72, 0.02, 1.38);
   for (let i = 0; i < 3; i++) {
@@ -867,16 +1017,32 @@ export function createFiringPositionProps(tex: FiringPositionTextures): THREE.Gr
     leg.castShadow = true;
     bussole.add(leg);
   }
-  const tripodHead = new THREE.Mesh(new THREE.CylinderGeometry(0.072, 0.082, 0.06, 12), ironMat);
+  const tripodHead = new THREE.Mesh(new THREE.CylinderGeometry(0.072, 0.082, 0.06, 14), ironMat);
   tripodHead.position.y = 1.18;
   bussole.add(tripodHead);
+
+  const dialCollar = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.056, 0.056, 0.045, 20),
+    new THREE.MeshStandardMaterial({ color: 0xffffff, map: tex.sightScaleTex, roughness: 0.35, metalness: 0.55 })
+  );
+  dialCollar.position.y = 1.24;
+  bussole.add(dialCollar);
+
   const periscope = new THREE.Mesh(
-    new THREE.CylinderGeometry(0.036, 0.044, 0.24, 12),
+    new THREE.CylinderGeometry(0.036, 0.044, 0.22, 14),
     new THREE.MeshStandardMaterial({ color: 0x3b4832, roughness: 0.52, metalness: 0.38 })
   );
-  periscope.position.y = 1.32;
+  periscope.position.y = 1.36;
   periscope.castShadow = true;
   bussole.add(periscope);
+
+  const bussoleLens = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.018, 0.018, 0.03, 12),
+    new THREE.MeshStandardMaterial({ color: 0x208088, roughness: 0.1, metalness: 0.4 })
+  );
+  bussoleLens.rotation.x = Math.PI / 2;
+  bussoleLens.position.set(0, 1.42, -0.035);
+  bussole.add(bussoleLens);
 
   const bussoleBox = new THREE.Mesh(
     new THREE.BoxGeometry(0.24, 0.26, 0.2),
@@ -888,7 +1054,7 @@ export function createFiringPositionProps(tex: FiringPositionTextures): THREE.Gr
   bussole.add(bussoleBox);
   group.add(bussole);
 
-  // 10. Entrenching Shovel & 120mm Bore Cleaning Ramrod (Банник) leaning against parapet
+  // 10. Entrenching Shovel & 120mm Bore Cleaning Ramrod (Банник)
   const shovel = new THREE.Group();
   shovel.position.set(2.44, 0.34, -1.35);
   shovel.rotation.set(0.32, -0.5, -0.2);
@@ -932,11 +1098,18 @@ export function createFiringPositionProps(tex: FiringPositionTextures): THREE.Gr
     group.add(stake);
   }
 
-  return group;
+  return {
+    group,
+    updateWind: (timeSec, windStrength) => {
+      camoUniforms.uTime.value = timeSec;
+      camoUniforms.uWind.value = windStrength;
+    },
+  };
 }
 
 /**
- * Builds composite 4–9 part 3D models for all tactical targets, grounded flush at groundHeightAt.
+ * Builds detailed composite 6–12 part 3D models for all tactical targets,
+ * grounded flush at groundHeightAt(x, z), with hot engine/gun signatures for FLIR.
  */
 export function createTargetModels(targets: TargetInfo[]): {
   group: THREE.Group;
@@ -948,14 +1121,30 @@ export function createTargetModels(targets: TargetInfo[]): {
   const targetMarkers = new Map<string, THREE.Group>();
 
   const armorMat = new THREE.MeshStandardMaterial({
-    color: 0x464f3b,
-    roughness: 0.68,
-    metalness: 0.25,
+    color: 0x454f3a,
+    roughness: 0.62,
+    metalness: 0.30,
   });
   const darkMetalMat = new THREE.MeshStandardMaterial({
-    color: 0x222524,
-    roughness: 0.38,
-    metalness: 0.75,
+    color: 0x202423,
+    roughness: 0.35,
+    metalness: 0.80,
+  });
+  const rubberTireMat = new THREE.MeshStandardMaterial({
+    color: 0x191b1a,
+    roughness: 0.90,
+    metalness: 0.04,
+  });
+  const glassMat = new THREE.MeshPhysicalMaterial({
+    color: 0x1a3036,
+    roughness: 0.10,
+    metalness: 0.25,
+    clearcoat: 1.0,
+  });
+  const canvasOliveMat = new THREE.MeshStandardMaterial({
+    color: 0x52593b,
+    roughness: 0.88,
+    metalness: 0.02,
   });
   const concreteMat = new THREE.MeshStandardMaterial({
     color: 0x76746a,
@@ -964,7 +1153,7 @@ export function createTargetModels(targets: TargetInfo[]): {
   });
   const woodMat = new THREE.MeshStandardMaterial({
     color: 0x5c4732,
-    roughness: 0.9,
+    roughness: 0.90,
     metalness: 0.02,
   });
 
@@ -974,115 +1163,216 @@ export function createTargetModels(targets: TargetInfo[]): {
     tGroup.name = `Target_${t.id}`;
 
     if (t.kind === 'btr') {
+      // Sloped extruded armored BTR-80/82 hull
       const hullMat = armorMat.clone();
-      const hull = new THREE.Mesh(new THREE.BoxGeometry(2.8, 1.35, 6.8), hullMat);
-      hull.position.y = 1.15;
+      const hullProfile = new THREE.Shape();
+      hullProfile.moveTo(-3.4, 0.55);
+      hullProfile.lineTo(2.6, 0.55);
+      hullProfile.lineTo(3.45, 1.15); // lower glacis
+      hullProfile.lineTo(2.55, 1.85); // upper glacis
+      hullProfile.lineTo(-2.7, 1.85);
+      hullProfile.lineTo(-3.4, 1.45); // rear engine deck
+      hullProfile.closePath();
+
+      const hullGeo = new THREE.ExtrudeGeometry(hullProfile, {
+        depth: 2.6,
+        bevelEnabled: true,
+        bevelThickness: 0.12,
+        bevelSize: 0.10,
+        bevelSegments: 2,
+      });
+      hullGeo.translate(0, 0, -1.3);
+      hullGeo.rotateY(-Math.PI / 2); // forward faces +Z
+
+      const hull = new THREE.Mesh(hullGeo, hullMat);
       hull.castShadow = true;
+      hull.receiveShadow = true;
       tGroup.add(hull);
       heatMeshes.push(hull);
 
-      const upperSlope = new THREE.Mesh(new THREE.BoxGeometry(2.4, 0.55, 5.2), hullMat);
-      upperSlope.position.set(0, 1.95, -0.3);
-      tGroup.add(upperSlope);
+      // Engine exhaust grille on rear deck (hot FLIR signature)
+      const exhaustGrille = new THREE.Mesh(
+        new THREE.BoxGeometry(1.6, 0.12, 1.1),
+        darkMetalMat.clone()
+      );
+      exhaustGrille.position.set(0, 1.88, -2.1);
+      tGroup.add(exhaustGrille);
+      heatMeshes.push(exhaustGrille);
 
-      const turret = new THREE.Mesh(new THREE.CylinderGeometry(0.62, 0.76, 0.6, 12), hullMat);
-      turret.position.set(0, 2.45, 0.4);
+      // BPU-1 Turret + 30mm Autocannon + Coaxial Barrel + Smoke Launchers
+      const turret = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.56, 0.78, 0.58, 12),
+        hullMat
+      );
+      turret.position.set(0, 2.22, 0.55);
+      turret.castShadow = true;
       tGroup.add(turret);
       heatMeshes.push(turret);
 
-      const barrel = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.06, 2.1, 8), darkMetalMat);
+      const cupola = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.22, 0.25, 0.16, 10),
+        darkMetalMat
+      );
+      cupola.position.set(-0.22, 2.55, 0.45);
+      tGroup.add(cupola);
+
+      const barrel = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.042, 0.055, 2.35, 10),
+        darkMetalMat
+      );
       barrel.rotation.x = Math.PI / 2;
-      barrel.position.set(0, 2.48, 1.6);
+      barrel.position.set(0, 2.28, 1.82);
       tGroup.add(barrel);
 
-      const wheelGeo = new THREE.CylinderGeometry(0.55, 0.55, 0.38, 14);
-      wheelGeo.rotateZ(Math.PI / 2);
+      // 8 Off-road rubber tires with olive steel wheel hubs
+      const tireGeo = new THREE.CylinderGeometry(0.56, 0.56, 0.36, 16);
+      tireGeo.rotateZ(Math.PI / 2);
+      const hubGeo = new THREE.CylinderGeometry(0.28, 0.28, 0.38, 12);
+      hubGeo.rotateZ(Math.PI / 2);
       for (const side of [-1, 1]) {
-        for (const wz of [-2.3, -0.8, 0.8, 2.3]) {
-          const w = new THREE.Mesh(wheelGeo, darkMetalMat);
-          w.position.set(side * 1.45, 0.55, wz);
-          tGroup.add(w);
+        for (const wz of [-2.3, -0.85, 0.75, 2.25]) {
+          const tire = new THREE.Mesh(tireGeo, rubberTireMat);
+          tire.position.set(side * 1.42, 0.56, wz);
+          tire.castShadow = true;
+          tGroup.add(tire);
+
+          const hub = new THREE.Mesh(hubGeo, hullMat);
+          hub.position.set(side * 1.42, 0.56, wz);
+          tGroup.add(hub);
         }
       }
       tGroup.rotation.y = 0.65;
     } else if (t.kind === 'bunker') {
-      const base = new THREE.Mesh(new THREE.CylinderGeometry(3.8, 4.4, 1.8, 8), concreteMat.clone());
-      base.position.y = 0.9;
+      const base = new THREE.Mesh(
+        new THREE.CylinderGeometry(3.8, 4.5, 1.75, 10),
+        concreteMat.clone()
+      );
+      base.position.y = 0.88;
+      base.castShadow = true;
+      base.receiveShadow = true;
       tGroup.add(base);
       heatMeshes.push(base);
 
-      const roof = new THREE.Mesh(new THREE.CylinderGeometry(4.2, 4.2, 0.45, 8), woodMat);
-      roof.position.y = 1.95;
-      tGroup.add(roof);
+      // Layered timber log & earth mound roof
+      const logRoof = new THREE.Mesh(
+        new THREE.CylinderGeometry(4.2, 4.3, 0.42, 10),
+        woodMat
+      );
+      logRoof.position.y = 1.92;
+      tGroup.add(logRoof);
 
-      const embrasure = new THREE.Mesh(new THREE.BoxGeometry(2.2, 0.4, 0.6), darkMetalMat);
-      embrasure.position.set(0, 1.2, 3.6);
+      const sodCap = new THREE.Mesh(
+        new THREE.SphereGeometry(4.15, 14, 8, 0, Math.PI * 2, 0, Math.PI * 0.42),
+        new THREE.MeshStandardMaterial({ color: 0x4d5837, roughness: 0.95 })
+      );
+      sodCap.scale.set(1, 0.34, 1);
+      sodCap.position.y = 1.95;
+      tGroup.add(sodCap);
+
+      // Firing embrasure & stove vent pipe (hot in FLIR)
+      const embrasure = new THREE.Mesh(new THREE.BoxGeometry(2.4, 0.42, 0.75), darkMetalMat);
+      embrasure.position.set(0, 1.18, 3.65);
       tGroup.add(embrasure);
 
+      const stovePipe = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.11, 0.11, 0.85, 10),
+        darkMetalMat.clone()
+      );
+      stovePipe.position.set(-1.1, 2.75, -0.6);
+      tGroup.add(stovePipe);
+      heatMeshes.push(stovePipe);
+
       for (const side of [-1, 1]) {
-        const berm = new THREE.Mesh(new THREE.BoxGeometry(6.5, 1.1, 1.6), woodMat);
-        berm.position.set(side * 6.2, 0.5, -0.8);
+        const berm = new THREE.Mesh(new THREE.BoxGeometry(6.8, 1.15, 1.65), woodMat);
+        berm.position.set(side * 6.3, 0.55, -0.85);
         berm.rotation.y = side * 0.25;
         tGroup.add(berm);
       }
     } else if (t.kind === 'truck') {
       const cabMat = armorMat.clone();
-      const cab = new THREE.Mesh(new THREE.BoxGeometry(2.3, 1.7, 2.0), cabMat);
-      cab.position.set(0, 1.55, 2.1);
+      // Sloped nose hood + cab cabin + windshield glass
+      const hood = new THREE.Mesh(new THREE.BoxGeometry(2.1, 1.05, 1.35), cabMat);
+      hood.position.set(0, 1.25, 2.75);
+      tGroup.add(hood);
+      heatMeshes.push(hood);
+
+      const cab = new THREE.Mesh(new THREE.BoxGeometry(2.3, 1.65, 1.55), cabMat);
+      cab.position.set(0, 1.58, 1.5);
       tGroup.add(cab);
       heatMeshes.push(cab);
 
-      const bed = new THREE.Mesh(new THREE.BoxGeometry(2.45, 1.8, 4.6), cabMat);
-      bed.position.set(0, 1.75, -1.4);
-      tGroup.add(bed);
-      heatMeshes.push(bed);
+      const windshield = new THREE.Mesh(new THREE.BoxGeometry(2.05, 0.55, 0.08), glassMat);
+      windshield.position.set(0, 1.95, 2.28);
+      windshield.rotation.x = -0.18;
+      tGroup.add(windshield);
 
-      const chassis = new THREE.Mesh(new THREE.BoxGeometry(1.6, 0.4, 6.8), darkMetalMat);
-      chassis.position.set(0, 0.75, 0.1);
+      // Arched canvas cargo bed
+      const bedBase = new THREE.Mesh(new THREE.BoxGeometry(2.48, 0.68, 4.6), woodMat);
+      bedBase.position.set(0, 1.22, -1.45);
+      tGroup.add(bedBase);
+
+      const canopyGeo = new THREE.CylinderGeometry(1.22, 1.22, 4.55, 14, 1, false, 0, Math.PI);
+      canopyGeo.rotateZ(Math.PI / 2);
+      canopyGeo.rotateY(Math.PI / 2);
+      const canopy = new THREE.Mesh(canopyGeo, canvasOliveMat);
+      canopy.position.set(0, 1.56, -1.45);
+      tGroup.add(canopy);
+      heatMeshes.push(canopy);
+
+      const chassis = new THREE.Mesh(new THREE.BoxGeometry(1.5, 0.36, 6.8), darkMetalMat);
+      chassis.position.set(0, 0.72, 0.2);
       tGroup.add(chassis);
 
-      const wheelGeo = new THREE.CylinderGeometry(0.52, 0.52, 0.36, 12);
-      wheelGeo.rotateZ(Math.PI / 2);
+      const tireGeo = new THREE.CylinderGeometry(0.54, 0.54, 0.36, 14);
+      tireGeo.rotateZ(Math.PI / 2);
       for (const side of [-1, 1]) {
-        for (const wz of [-2.4, -1.1, 2.1]) {
-          const w = new THREE.Mesh(wheelGeo, darkMetalMat);
-          w.position.set(side * 1.15, 0.52, wz);
+        for (const wz of [-2.4, -1.05, 2.35]) {
+          const w = new THREE.Mesh(tireGeo, rubberTireMat);
+          w.position.set(side * 1.16, 0.54, wz);
           tGroup.add(w);
         }
       }
       tGroup.rotation.y = -0.45;
     } else {
       const pitWall = new THREE.Mesh(
-        new THREE.TorusGeometry(3.4, 0.65, 8, 18),
+        new THREE.TorusGeometry(3.4, 0.68, 10, 22),
         woodMat
       );
       pitWall.rotation.x = Math.PI / 2;
       pitWall.position.y = 0.45;
       tGroup.add(pitWall);
 
-      for (const offset of [-1.2, 1.2]) {
+      for (const offset of [-1.25, 1.25]) {
         const tube = new THREE.Mesh(
-          new THREE.CylinderGeometry(0.11, 0.13, 1.9, 12),
+          new THREE.CylinderGeometry(0.11, 0.13, 1.95, 14),
           darkMetalMat.clone()
         );
         tube.position.set(offset, 1.0, 0);
         tube.rotation.x = 0.35;
         tGroup.add(tube);
         heatMeshes.push(tube);
+
+        const bipod = new THREE.Mesh(
+          new THREE.CylinderGeometry(0.03, 0.03, 1.2, 8),
+          armorMat
+        );
+        bipod.position.set(offset, 0.55, 0.45);
+        bipod.rotation.x = -0.35;
+        tGroup.add(bipod);
       }
 
-      const crate = new THREE.Mesh(new THREE.BoxGeometry(1.4, 0.7, 0.9), armorMat.clone());
-      crate.position.set(0, 0.35, -1.6);
+      const crate = new THREE.Mesh(new THREE.BoxGeometry(1.5, 0.72, 0.95), armorMat.clone());
+      crate.position.set(0, 0.36, -1.65);
       tGroup.add(crate);
     }
 
     const ring = new THREE.Mesh(
-      new THREE.RingGeometry(t.lethalRadius * 0.96, t.lethalRadius, 36),
+      new THREE.RingGeometry(t.lethalRadius * 0.96, t.lethalRadius, 40),
       new THREE.MeshBasicMaterial({
         color: 0xd99b26,
         side: THREE.DoubleSide,
         transparent: true,
-        opacity: 0.22,
+        opacity: 0.24,
         depthWrite: false,
       })
     );

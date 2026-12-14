@@ -1,6 +1,5 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
-import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { Sky } from 'three/addons/objects/Sky.js';
 import {
   sampleTrajectoryAtTime,
@@ -25,12 +24,15 @@ import {
 } from '../simulation/units';
 import { mortarAudio } from './audio';
 import { computeShellChaseCamera } from './chaseCamera';
+import { CloudSystemHandle, createRealisticCloudSystem } from './clouds';
 import { create120mmMortarRig, MortarRig } from './mortarModel';
 import {
   createAmmoCrateTexture,
   createBarkTexture,
   createCamoNetTexture,
+  createCirrusSkyTexture,
   createContactShadowTexture,
+  createCraterTexture,
   createFoliageTexture,
   createLogTimberTexture,
   createPaintedMetalBump,
@@ -38,9 +40,12 @@ import {
   createPitEarthTexture,
   createSandbagTextures,
   createShellBodyTexture,
+  createSightScaleTexture,
   createStakeTexture,
+  createTabletScreenTexture,
   createTarpTexture,
   createTerrainTextures,
+  createVolumetricCloudPuffTexture,
   createWoodPlankTexture,
 } from './textures';
 import { createVegetationSystem, VegetationHandle } from './vegetation';
@@ -49,6 +54,8 @@ import {
   createFiringPositionProps,
   createTargetModels,
   createTerrainMesh,
+  FiringPositionHandle,
+  TerrainHandle,
 } from './worldModels';
 
 export type DroneVisionMode = 'eo' | 'flir';
@@ -77,6 +84,16 @@ interface SmokeParticle {
   isFire: boolean;
 }
 
+interface ShockwaveRing {
+  mesh: THREE.Mesh;
+  mat: THREE.MeshBasicMaterial;
+  active: boolean;
+  age: number;
+  life: number;
+  startRadius: number;
+  endRadius: number;
+}
+
 export interface SceneCallbacks {
   onShotImpact?: (
     trajectory: TrajectoryResult,
@@ -85,8 +102,10 @@ export interface SceneCallbacks {
   onFlightProgress?: (elapsedSec: number, totalSec: number, altM: number) => void;
 }
 
+const MAX_TRAIL_POINTS = 160;
 const _vec3A = new THREE.Vector3();
 const _vec3B = new THREE.Vector3();
+const _vec3CamSave = new THREE.Vector3();
 const _mat4 = new THREE.Matrix4();
 const _quat = new THREE.Quaternion();
 const _scale = new THREE.Vector3();
@@ -104,12 +123,26 @@ export class MortarSceneManager {
   private droneContainer: HTMLElement | null = null;
 
   private mortarRig: MortarRig;
+  private pitPropsHandle: FiringPositionHandle;
+  private terrainHandle: TerrainHandle;
+  private terrainMat: THREE.MeshStandardMaterial;
   private shellMesh: THREE.Group;
+  private shellTracerMesh: THREE.Mesh;
+
+  // Shell vapor/smoke ribbon trail (pre-allocated zero-GC)
+  private trailPositions: Float32Array;
+  private trailLine: THREE.Line;
+  private trailMat: THREE.LineBasicMaterial;
+  private trailCount = 0;
+  private trailFadeTimer = 0;
+  private lastTrailSampleSec = -1;
+
   private trajectoryLine: THREE.Line;
   private trajectoryImpactGroup: THREE.Group;
-  private terrainMat: THREE.MeshStandardMaterial;
   private heatMeshes: THREE.Mesh[] = [];
   private cratersGroup: THREE.Group;
+  private craterTexture: THREE.CanvasTexture;
+  private craterMaterial: THREE.MeshStandardMaterial;
   private impactRing: THREE.Mesh;
   private azimuthGridGroup: THREE.Group;
   private mainDirectionGroup: THREE.Group;
@@ -127,14 +160,28 @@ export class MortarSceneManager {
   private particles: SmokeParticle[] = [];
   private particleCursor = 0;
 
-  // Lighting, sky & fog for EO / FLIR restoration
+  // Shockwaves & transient impact fireball
+  private shockwaves: ShockwaveRing[] = [];
+  private impactFireballMesh: THREE.Mesh;
+  private impactFireballMat: THREE.MeshBasicMaterial;
+  private impactFireballAge = 99;
+  private impactFlashLight: THREE.PointLight;
+  private smolderPoints: Vec3[] = [];
+  private smolderEmitTimer = 0;
+
+  // Lighting, sky, volumetric clouds & fog for EO / FLIR restoration
   private sky: Sky;
+  private cloudSystem: CloudSystemHandle;
+  private cloudPuffTex: THREE.CanvasTexture;
+  private cirrusTex: THREE.CanvasTexture;
+  private sunDir = new THREE.Vector3();
+  private envRenderTarget: THREE.WebGLRenderTarget | null = null;
   private vegetation: VegetationHandle;
   private sunLight: THREE.DirectionalLight;
   private rimLight: THREE.DirectionalLight;
   private hemiLight: THREE.HemisphereLight;
   private muzzleFlashLight: THREE.PointLight;
-  private daylightBg = new THREE.Color(0x9fb5c2);
+  private daylightBg = new THREE.Color(0xa5b9c9);
   private flirBg = new THREE.Color(0x101413);
   private fog: THREE.FogExp2;
   private windSpeedMs = 4;
@@ -150,17 +197,21 @@ export class MortarSceneManager {
   private currentMortarGonRad = milsToRad(3245);
   private recoilOffset = 0;
 
+  private titleOrbit = false;
+  private titleOrbitAngle = 0.62;
   private cameraPreset: CameraPreset = 'firing_pos';
-  private cameraGoalPos = new THREE.Vector3(3.1, groundHeightAt(0, 0) + 1.62, 3.4);
+  private cameraGoalPos = new THREE.Vector3(3.15, groundHeightAt(0, 0) + 1.62, 3.45);
   private cameraGoalTarget = new THREE.Vector3(0.15, groundHeightAt(0, 0) + 0.92, -0.35);
   private cameraTransitioning = false;
+  private targetFov = 48;
+  private cameraTrauma = 0;
   private followCamOffset = { x: 1.55, y: 1.05, z: 3.6 };
   private followCamInitialized = false;
 
   // Drone camera spherical orbit around active target
   private droneCenter = new THREE.Vector3(420, groundHeightAt(420, -1590), -1590);
   private droneYaw = 0.55;
-  private dronePitch = 0.62; // radians above horizontal
+  private dronePitch = 0.62;
   private droneDistance = 88;
   private droneZoom: 1 | 2 | 4 = 1;
   private droneVisionMode: DroneVisionMode = 'eo';
@@ -210,7 +261,7 @@ export class MortarSceneManager {
     });
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.06;
+    this.renderer.toneMappingExposure = 1.02;
     this.renderer.setPixelRatio(
       this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio, 2)
     );
@@ -225,54 +276,91 @@ export class MortarSceneManager {
 
     this.scene = new THREE.Scene();
     this.scene.background = this.daylightBg.clone();
-    this.fog = new THREE.FogExp2(0xa4b8c4, 0.00038);
+    this.fog = new THREE.FogExp2(0xa5b9c9, 0.00028);
     this.scene.fog = this.fog;
 
-    // Procedural Daylight Sky Dome (golden late-afternoon illumination)
+    // Procedural Daylight Sky Dome (golden late-afternoon azure sky + natural haze horizon)
     this.sky = new Sky();
     this.sky.scale.setScalar(12000);
     const skyUniforms = this.sky.material.uniforms;
-    skyUniforms['turbidity'].value = 3.1;
-    skyUniforms['rayleigh'].value = 1.85;
-    skyUniforms['mieCoefficient'].value = 0.004;
-    skyUniforms['mieDirectionalG'].value = 0.84;
-    const sunVec = new THREE.Vector3();
-    const phi = THREE.MathUtils.degToRad(90 - 17); // 17 deg golden late-afternoon elevation
-    const theta = THREE.MathUtils.degToRad(142);
-    sunVec.setFromSphericalCoords(1, phi, theta);
-    skyUniforms['sunPosition'].value.copy(sunVec);
+    skyUniforms['turbidity'].value = 2.1;
+    skyUniforms['rayleigh'].value = 1.35;
+    skyUniforms['mieCoefficient'].value = 0.0038;
+    skyUniforms['mieDirectionalG'].value = 0.82;
+    const phi = THREE.MathUtils.degToRad(90 - 19);
+    const theta = THREE.MathUtils.degToRad(122);
+    this.sunDir.setFromSphericalCoords(1, phi, theta);
+    skyUniforms['sunPosition'].value.copy(this.sunDir);
     this.scene.add(this.sky);
 
-    // Mandatory studio environment reflection map on every device
+    // Multi-layered realistic cirrus dome + volumetric-shaded 3D cumulus banks
+    this.cloudPuffTex = createVolumetricCloudPuffTexture();
+    this.cirrusTex = createCirrusSkyTexture();
+    this.cloudSystem = createRealisticCloudSystem(
+      this.cloudPuffTex,
+      this.cirrusTex,
+      this.sunDir
+    );
+    this.scene.add(this.cloudSystem.group);
+
+    // Outdoor Sky + Steppe Ground PBR reflection cubemap (replaces indoor studio box)
     const pmrem = new THREE.PMREMGenerator(this.renderer);
-    this.scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+    const envScene = new THREE.Scene();
+    const envSky = new Sky();
+    envSky.scale.setScalar(200);
+    envSky.material.uniforms['turbidity'].value = 2.1;
+    envSky.material.uniforms['rayleigh'].value = 1.35;
+    envSky.material.uniforms['mieCoefficient'].value = 0.0038;
+    envSky.material.uniforms['mieDirectionalG'].value = 0.82;
+    envSky.material.uniforms['sunPosition'].value.copy(this.sunDir);
+    envScene.add(envSky);
+
+    const envGroundGeo = new THREE.CircleGeometry(180, 24);
+    envGroundGeo.rotateX(-Math.PI / 2);
+    const envGroundMat = new THREE.MeshBasicMaterial({ color: 0x3b4029 });
+    const envGround = new THREE.Mesh(envGroundGeo, envGroundMat);
+    envGround.position.y = -2;
+    envScene.add(envGround);
+
+    this.envRenderTarget = pmrem.fromScene(envScene, 0.04);
+    this.scene.environment = this.envRenderTarget.texture;
+    this.scene.environmentIntensity = 0.65;
+    envSky.geometry.dispose();
+    envSky.material.dispose();
+    envGroundGeo.dispose();
+    envGroundMat.dispose();
     pmrem.dispose();
 
-    // Warm sun key light synced to Sky sun vector + cool sky/ground hemisphere + rim light
-    this.sunLight = new THREE.DirectionalLight(0xffe6bc, 2.3);
-    this.sunLight.position.copy(sunVec).multiplyScalar(280);
+    // High-contrast outdoor key sun light synced to Sky sun vector + cool sky/ground fill
+    this.sunLight = new THREE.DirectionalLight(0xffdfb3, 3.3);
+    this.sunLight.position.copy(this.sunDir).multiplyScalar(280);
     this.sunLight.castShadow = !this.isSoftwareGl;
     this.sunLight.shadow.mapSize.set(2048, 2048);
     this.sunLight.shadow.camera.near = 20;
     this.sunLight.shadow.camera.far = 520;
-    const d = 24;
+    const d = 19;
     this.sunLight.shadow.camera.left = -d;
     this.sunLight.shadow.camera.right = d;
     this.sunLight.shadow.camera.top = d;
     this.sunLight.shadow.camera.bottom = -d;
-    this.sunLight.shadow.bias = -0.00045;
-    this.sunLight.shadow.normalBias = 0.02;
+    this.sunLight.shadow.bias = -0.00038;
+    this.sunLight.shadow.normalBias = 0.018;
+    this.sunLight.shadow.radius = 1.8;
     this.scene.add(this.sunLight);
 
-    this.rimLight = new THREE.DirectionalLight(0x9ec0e6, 0.55);
-    this.rimLight.position.set(-sunVec.x * 160, 95, -sunVec.z * 160);
+    this.rimLight = new THREE.DirectionalLight(0x7ea6cf, 0.28);
+    this.rimLight.position.set(-this.sunDir.x * 160, 95, -this.sunDir.z * 160);
     this.scene.add(this.rimLight);
 
-    this.hemiLight = new THREE.HemisphereLight(0xa3c6df, 0x4c4632, 0.88);
+    this.hemiLight = new THREE.HemisphereLight(0x83add6, 0x3b3727, 0.54);
     this.scene.add(this.hemiLight);
 
     const maxAniso = this.renderer.capabilities.getMaxAnisotropy();
-    const { map: terrainMap, bumpMap: terrainBump } = createTerrainTextures(maxAniso);
+    const {
+      map: terrainMap,
+      bumpMap: terrainBump,
+      roughnessMap: terrainRoughness,
+    } = createTerrainTextures(maxAniso);
     const { map: pitEarthMap, bumpMap: pitEarthBump } = createPitEarthTexture(maxAniso);
     const { map: sandbagMap, bumpMap: sandbagBump } = createSandbagTextures(maxAniso);
     const { map: logMap, bumpMap: logBump } = createLogTimberTexture(maxAniso);
@@ -287,26 +375,40 @@ export class MortarSceneManager {
     const metalBump = createPaintedMetalBump(maxAniso);
     const stakeTexture = createStakeTexture(maxAniso);
     const contactShadowTex = createContactShadowTexture();
+    const sightScaleTex = createSightScaleTexture(maxAniso);
+    const tabletScreenTex = createTabletScreenTexture(maxAniso);
+    this.craterTexture = createCraterTexture(maxAniso);
+    this.craterMaterial = new THREE.MeshStandardMaterial({
+      map: this.craterTexture,
+      transparent: true,
+      roughness: 0.96,
+      metalness: 0.0,
+      depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -2,
+      polygonOffsetUnits: -2,
+    });
 
     // Terrain
-    const { mesh: terrainMesh, material: terrainMat } = createTerrainMesh(
-      terrainMap,
-      terrainBump
-    );
-    this.terrainMat = terrainMat;
-    this.scene.add(terrainMesh);
+    this.terrainHandle = createTerrainMesh(terrainMap, terrainBump, terrainRoughness);
+    this.terrainMat = this.terrainHandle.material;
+    this.scene.add(this.terrainHandle.mesh);
 
     // Mortar Firing Position
     const baseY = groundHeightAt(0, 0);
-    this.mortarRig = create120mmMortarRig(metalBump);
+    this.mortarRig = create120mmMortarRig(metalBump, sightScaleTex, this.isSoftwareGl);
     this.mortarRig.root.position.set(0, baseY, 0);
     this.scene.add(this.mortarRig.root);
 
-    this.muzzleFlashLight = new THREE.PointLight(0xffad42, 0, 22, 1.6);
+    this.muzzleFlashLight = new THREE.PointLight(0xffad42, 0, 26, 1.5);
     this.muzzleFlashLight.position.set(0, baseY + 2.1, 0);
     this.scene.add(this.muzzleFlashLight);
 
-    const pitProps = createFiringPositionProps({
+    this.impactFlashLight = new THREE.PointLight(0xff9233, 0, 85, 1.35);
+    this.impactFlashLight.position.set(0, baseY + 4, -500);
+    this.scene.add(this.impactFlashLight);
+
+    this.pitPropsHandle = createFiringPositionProps({
       pitEarthMap,
       pitEarthBump,
       sandbagMap,
@@ -320,10 +422,12 @@ export class MortarSceneManager {
       camoNetMap,
       stakeTexture,
       contactShadowTex,
+      sightScaleTex,
+      tabletScreenTex,
     });
-    this.scene.add(pitProps);
+    this.scene.add(this.pitPropsHandle.group);
 
-    // Targets & high-detail instanced steppe vegetation (grass, stalks, pines, oaks, shrubs, boulders)
+    // Targets & steppe vegetation
     const { group: targetsGroup, heatMeshes } = createTargetModels(targets);
     this.heatMeshes = heatMeshes;
     this.scene.add(targetsGroup);
@@ -338,9 +442,38 @@ export class MortarSceneManager {
     this.vegetation.updateWind(0, this.windSpeedMs, this.windDirMils);
     this.scene.add(this.vegetation.group);
 
-    // Shell & Trajectory line (flying shell has no propellant charge rings)
+    // Shell & bright tail tracer glint
     this.shellMesh = create120mmShellMesh(shellBodyMap, 1.45, false, false);
+    this.shellTracerMesh = new THREE.Mesh(
+      new THREE.SphereGeometry(0.16, 10, 8),
+      new THREE.MeshBasicMaterial({
+        color: 0xffd27a,
+        transparent: true,
+        opacity: 0.92,
+      })
+    );
+    this.shellTracerMesh.position.set(0, -0.05, 0);
+    this.shellMesh.add(this.shellTracerMesh);
     this.scene.add(this.shellMesh);
+
+    // Pre-allocated shell flight vapor trail
+    this.trailPositions = new Float32Array(MAX_TRAIL_POINTS * 3);
+    const trailGeo = new THREE.BufferGeometry();
+    trailGeo.setAttribute(
+      'position',
+      new THREE.BufferAttribute(this.trailPositions, 3)
+    );
+    trailGeo.setDrawRange(0, 0);
+    this.trailMat = new THREE.LineBasicMaterial({
+      color: 0xf7e3be,
+      transparent: true,
+      opacity: 0.72,
+      depthWrite: false,
+    });
+    this.trailLine = new THREE.Line(trailGeo, this.trailMat);
+    this.trailLine.frustumCulled = false;
+    this.trailLine.visible = false;
+    this.scene.add(this.trailLine);
 
     const lineGeo = new THREE.BufferGeometry().setFromPoints([
       new THREE.Vector3(0, baseY + 1, 0),
@@ -353,7 +486,7 @@ export class MortarSceneManager {
         dashSize: 14,
         gapSize: 8,
         transparent: true,
-        opacity: 0.75,
+        opacity: 0.78,
       })
     );
     this.trajectoryLine.visible = false;
@@ -368,12 +501,12 @@ export class MortarSceneManager {
     this.scene.add(this.cratersGroup);
 
     this.impactRing = new THREE.Mesh(
-      new THREE.RingGeometry(4, 5.5, 28),
+      new THREE.RingGeometry(4.2, 5.6, 32),
       new THREE.MeshBasicMaterial({
         color: 0xdc4a38,
         side: THREE.DoubleSide,
         transparent: true,
-        opacity: 0.85,
+        opacity: 0.88,
         depthWrite: false,
       })
     );
@@ -381,7 +514,45 @@ export class MortarSceneManager {
     this.impactRing.visible = false;
     this.scene.add(this.impactRing);
 
-    // 5-degree directional angle grid, Основний Напрямок (ОН), and Фактичний напрямок на ОТН
+    // Pooled expanding shockwave dust rings
+    for (let i = 0; i < 4; i++) {
+      const swMat = new THREE.MeshBasicMaterial({
+        color: 0xe6d4b3,
+        side: THREE.DoubleSide,
+        transparent: true,
+        opacity: 0,
+        depthWrite: false,
+      });
+      const swMesh = new THREE.Mesh(new THREE.RingGeometry(0.72, 1.0, 36), swMat);
+      swMesh.rotation.x = -Math.PI / 2;
+      swMesh.visible = false;
+      this.scene.add(swMesh);
+      this.shockwaves.push({
+        mesh: swMesh,
+        mat: swMat,
+        active: false,
+        age: 0,
+        life: 0.65,
+        startRadius: 1,
+        endRadius: 24,
+      });
+    }
+
+    // Transient impact fireball sphere
+    this.impactFireballMat = new THREE.MeshBasicMaterial({
+      color: 0xffb347,
+      transparent: true,
+      opacity: 0,
+      depthWrite: false,
+    });
+    this.impactFireballMesh = new THREE.Mesh(
+      new THREE.IcosahedronGeometry(1, 2),
+      this.impactFireballMat
+    );
+    this.impactFireballMesh.visible = false;
+    this.scene.add(this.impactFireballMesh);
+
+    // 5-degree directional angle grid, ОН, and ОТН
     this.azimuthGridGroup = this.buildAzimuthGridGroup();
     this.azimuthGridGroup.visible = this.showAzimuthGrid;
     this.scene.add(this.azimuthGridGroup);
@@ -395,14 +566,14 @@ export class MortarSceneManager {
     this.scene.add(this.othDirectionGroup);
     this.rebuildDirectionOverlays();
 
-    // Pooled particle ring buffer (180 particles)
+    // Pooled particle ring buffer (220 particles)
     const pGeo = new THREE.IcosahedronGeometry(1, 1);
     const pMat = new THREE.MeshStandardMaterial({
       color: 0xffffff,
-      roughness: 0.9,
+      roughness: 0.92,
       metalness: 0.0,
     });
-    const maxParticles = 180;
+    const maxParticles = 220;
     this.particleMesh = new THREE.InstancedMesh(pGeo, pMat, maxParticles);
     this.particleMesh.frustumCulled = false;
     this.particleMesh.instanceColor = new THREE.InstancedBufferAttribute(
@@ -444,7 +615,7 @@ export class MortarSceneManager {
     this.controls.enableDamping = !this.isSoftwareGl;
     this.controls.dampingFactor = 0.07;
     this.controls.maxPolarAngle = Math.PI / 2 - 0.03;
-    this.controls.minDistance = 1.6;
+    this.controls.minDistance = 1.4;
     this.controls.maxDistance = 650;
     this.controls.target.copy(this.cameraGoalTarget);
 
@@ -468,6 +639,39 @@ export class MortarSceneManager {
 
   public setCallbacks(cb: SceneCallbacks): void {
     this.callbacks = cb;
+  }
+
+  public setTitleOrbit(enabled: boolean): void {
+    if (this.titleOrbit === enabled) return;
+    this.titleOrbit = enabled;
+    const baseY = groundHeightAt(0, 0);
+    if (enabled) {
+      this.titleOrbitAngle = 0.72;
+      // Frame mortar pit slightly toward right side so left briefing scrim keeps mortar completely clear
+      const rad = 4.35;
+      const cx = Math.sin(this.titleOrbitAngle) * rad;
+      const cz = Math.cos(this.titleOrbitAngle) * rad;
+      this.cameraGoalPos.set(cx, baseY + 1.82, cz);
+      this.cameraGoalTarget.set(-0.85, baseY + 0.88, -0.35);
+      if (this.isSoftwareGl) {
+        this.mainCamera.position.copy(this.cameraGoalPos);
+        this.controls.target.copy(this.cameraGoalTarget);
+        this.controls.update();
+        this.requestRender();
+      } else {
+        this.cameraTransitioning = true;
+        this.ensureLoopRunning();
+      }
+    } else {
+      this.setCameraPreset(this.cameraPreset);
+    }
+  }
+
+  public markTargetDamaged(pos: Vec3): void {
+    if (this.smolderPoints.length < 4) {
+      this.smolderPoints.push({ x: pos.x, y: pos.y + 0.7, z: pos.z });
+    }
+    this.ensureLoopRunning();
   }
 
   public attachDroneViewport(el: HTMLElement | null): void {
@@ -574,6 +778,14 @@ export class MortarSceneManager {
       this.windSpeedMs = weather.windSpeed;
       this.windDirMils = weather.windDirMils;
       this.vegetation.updateWind(this.simTimeSec, this.windSpeedMs, this.windDirMils);
+      const windRad = milsToRad(this.windDirMils);
+      this.terrainHandle.updateShader(
+        this.simTimeSec,
+        -Math.sin(windRad),
+        Math.cos(windRad),
+        false
+      );
+      this.pitPropsHandle.updateWind(this.simTimeSec, Math.min(1.6, this.windSpeedMs / 8));
     }
 
     if (this.cameraPreset === 'sight') {
@@ -630,7 +842,6 @@ export class MortarSceneManager {
     const iz = impact.z;
     const iy = groundHeightAt(ix, iz) + lift;
 
-    // Bright center impact dot on the surface
     const centerGeo = new THREE.CircleGeometry(1.15, 24);
     centerGeo.rotateX(-Math.PI / 2);
     const centerMat = new THREE.MeshBasicMaterial({
@@ -644,7 +855,6 @@ export class MortarSceneManager {
     centerMesh.position.set(ix, iy + 0.04, iz);
     this.trajectoryImpactGroup.add(centerMesh);
 
-    // Terrain-conformed outer ring
     const ringPts: THREE.Vector3[] = [];
     const segs = 40;
     const ringRadius = 4.2;
@@ -661,7 +871,6 @@ export class MortarSceneManager {
     });
     this.trajectoryImpactGroup.add(new THREE.Line(new THREE.BufferGeometry().setFromPoints(ringPts), ringMat));
 
-    // Four terrain-conformed crosshair ticks pointing to exact impact center
     const tickMat = new THREE.LineBasicMaterial({
       color: 0xffc13b,
       transparent: true,
@@ -720,9 +929,8 @@ export class MortarSceneManager {
     const gY = groundHeightAt(x, z);
     const baseY = groundHeightAt(0, 0);
     if (r >= 2.68 && r <= 5.65) {
-      const ang = Math.atan2(x, z); // 0 = South (+Z) pit entrance
+      const ang = Math.atan2(x, z);
       if (Math.abs(ang) > 0.56) {
-        // Smoothly clear organic earthen berm + 3-course sandbags (peak ~0.98m at r=3.15m)
         let bermLift = 0;
         if (r < 3.25) {
           const t = (r - 2.68) / (3.25 - 2.68);
@@ -750,7 +958,7 @@ export class MortarSceneManager {
     const ctx = canvas.getContext('2d')!;
     ctx.clearRect(0, 0, canvas.width, canvas.height);
 
-    ctx.fillStyle = 'rgba(17, 20, 19, 0.88)';
+    ctx.fillStyle = 'rgba(17, 20, 19, 0.90)';
     ctx.fillRect(4, 4, canvas.width - 8, canvas.height - 8);
     ctx.strokeStyle = borderColor;
     ctx.lineWidth = 3;
@@ -812,7 +1020,6 @@ export class MortarSceneManager {
       }
     }
 
-    // Concentric rings at tactical intervals (2.1m pit ring, 8m, 16m, 38m, 95m, 145m)
     const ringRadii = [2.1, 8, 16, 38, 95, 145];
     for (const r of ringRadii) {
       const targetBucket = r === 16 || r === 38 ? majorPositions : finePositions;
@@ -846,7 +1053,6 @@ export class MortarSceneManager {
     addSegments(cardinalPositions, 0xd99b26, 0.84);
     addSegments(northPositions, 0x62d47c, 0.95);
 
-    // Single crisp ring of degree markers every 30° at r = 13 m (no duplicate stacking)
     const cardinalTag: Record<number, string> = {
       0: '0° Пн',
       90: '90° Сх',
@@ -937,7 +1143,6 @@ export class MortarSceneManager {
     const dx = Math.sin(azRad);
     const dz = -Math.cos(azRad);
 
-    // Terrain-hugging ray from mortar center to 145m
     const linePts: THREE.Vector3[] = [];
     const stepRadii = [0, 0.9, 1.8, 2.75, 3.15, 3.65, 4.35, 5.5, 8, 12, 16, 22, 32, 50, 75, 110, 145];
     for (const r of stepRadii) {
@@ -954,7 +1159,6 @@ export class MortarSceneManager {
     });
     targetGroup.add(new THREE.Line(lineGeo, lineMat));
 
-    // Sleek flat directional chevron on the ground
     const arrowX = dx * arrowDist;
     const arrowZ = dz * arrowDist;
     const arrowY = this.overlayHeightAt(arrowX, arrowZ) + 0.14;
@@ -980,7 +1184,6 @@ export class MortarSceneManager {
     arrowMesh.rotation.y = -azRad;
     targetGroup.add(arrowMesh);
 
-    // Tall aiming beacon stake along line
     const stakeX = dx * stakeDist;
     const stakeZ = dz * stakeDist;
     const stakeGroundY = groundHeightAt(stakeX, stakeZ);
@@ -1015,32 +1218,65 @@ export class MortarSceneManager {
     this.cameraPreset = preset;
     const baseY = groundHeightAt(0, 0);
     if (preset === 'firing_pos') {
-      this.cameraGoalPos.set(3.1, baseY + 1.62, 3.4);
+      this.cameraGoalPos.set(3.15, baseY + 1.62, 3.45);
       this.cameraGoalTarget.set(0.15, baseY + 0.92, -0.35);
-      this.cameraTransitioning = true;
+      this.targetFov = 48;
+      if (this.isSoftwareGl) {
+        this.mainCamera.position.copy(this.cameraGoalPos);
+        this.controls.target.copy(this.cameraGoalTarget);
+        this.mainCamera.fov = this.targetFov;
+        this.mainCamera.updateProjectionMatrix();
+        this.controls.update();
+        this.cameraTransitioning = false;
+        this.requestRender();
+      } else {
+        this.cameraTransitioning = true;
+      }
     } else if (preset === 'sight') {
       this.mortarRig.root.updateMatrixWorld(true);
       this.mortarRig.sightPanoramaHead.getWorldPosition(_vec3A);
       const az = this.targetMortarAzRad;
-      // Frame sight panorama head cleanly from left-rear of barrel (lx = -0.58, lz = +0.34)
-      const camOffsetX = -0.58 * Math.cos(az) - 0.34 * Math.sin(az);
-      const camOffsetZ = -0.58 * Math.sin(az) + 0.34 * Math.cos(az);
-      this.cameraGoalPos.set(_vec3A.x + camOffsetX, _vec3A.y + 0.22, _vec3A.z + camOffsetZ);
-      this.cameraGoalTarget.set(_vec3A.x, _vec3A.y - 0.02, _vec3A.z);
-      this.cameraTransitioning = true;
+      const camOffsetX = -0.44 * Math.cos(az) - 0.25 * Math.sin(az);
+      const camOffsetZ = -0.44 * Math.sin(az) + 0.25 * Math.cos(az);
+      this.cameraGoalPos.set(_vec3A.x + camOffsetX, _vec3A.y + 0.12, _vec3A.z + camOffsetZ);
+      this.cameraGoalTarget.set(_vec3A.x, _vec3A.y - 0.04, _vec3A.z);
+      this.targetFov = 32;
+      if (this.isSoftwareGl) {
+        this.mainCamera.position.copy(this.cameraGoalPos);
+        this.controls.target.copy(this.cameraGoalTarget);
+        this.mainCamera.fov = this.targetFov;
+        this.mainCamera.updateProjectionMatrix();
+        this.controls.update();
+        this.cameraTransitioning = false;
+        this.requestRender();
+      } else {
+        this.cameraTransitioning = true;
+      }
     } else if (preset === 'target_area' && activeTarget) {
       this.cameraGoalPos.set(
-        activeTarget.position.x + 85,
-        activeTarget.position.y + 52,
-        activeTarget.position.z + 95
+        activeTarget.position.x + 36,
+        activeTarget.position.y + 20,
+        activeTarget.position.z + 42
       );
       this.cameraGoalTarget.copy(
         _vec3A.set(activeTarget.position.x, activeTarget.position.y + 1.5, activeTarget.position.z)
       );
-      this.cameraTransitioning = true;
+      this.targetFov = 46;
+      if (this.isSoftwareGl) {
+        this.mainCamera.position.copy(this.cameraGoalPos);
+        this.controls.target.copy(this.cameraGoalTarget);
+        this.mainCamera.fov = this.targetFov;
+        this.mainCamera.updateProjectionMatrix();
+        this.controls.update();
+        this.cameraTransitioning = false;
+        this.requestRender();
+      } else {
+        this.cameraTransitioning = true;
+      }
     } else if (preset === 'follow_shell') {
       this.cameraTransitioning = false;
       this.followCamInitialized = false;
+      this.targetFov = 52;
       const prevDamping = this.controls.enableDamping;
       this.controls.enableDamping = false;
       this.controls.update();
@@ -1062,7 +1298,7 @@ export class MortarSceneManager {
     this.currentMortarElevRad = this.targetMortarElevRad;
     this.currentMortarAzRad = this.targetMortarAzRad;
     this.currentMortarGonRad = this.targetMortarGonRad;
-    this.recoilOffset = 0.14;
+    this.recoilOffset = 0.145;
     this.mortarRig.updatePose(
       this.currentMortarElevRad,
       this.currentMortarAzRad,
@@ -1070,11 +1306,27 @@ export class MortarSceneManager {
       this.currentMortarGonRad
     );
 
-    // Muzzle blast particles & transient flash illumination
+    // Muzzle blast particles, shockwave, camera micro-shake & transient flash illumination
     this.mortarRig.muzzlePoint.getWorldPosition(_vec3A);
     this.muzzleFlashLight.position.copy(_vec3A);
-    this.muzzleFlashLight.intensity = 22;
-    this.spawnBlastParticles(_vec3A.x, _vec3A.y, _vec3A.z, 12, 0.17, true);
+    this.muzzleFlashLight.intensity = 26;
+    this.spawnBlastParticles(_vec3A.x, _vec3A.y, _vec3A.z, 16, 0.2, true);
+    this.spawnShockwave(_vec3A.x, groundHeightAt(_vec3A.x, _vec3A.z) + 0.14, _vec3A.z, 0.6, 7.5, 0.42);
+    if (this.cameraPreset === 'firing_pos' || this.cameraPreset === 'sight') {
+      this.cameraTrauma = Math.min(1, this.cameraTrauma + 0.32);
+    }
+
+    // Reset flight trail ribbon
+    this.trailCount = 1;
+    this.trailPositions[0] = _vec3A.x;
+    this.trailPositions[1] = _vec3A.y;
+    this.trailPositions[2] = _vec3A.z;
+    this.trailLine.geometry.setDrawRange(0, 1);
+    this.trailLine.geometry.attributes.position.needsUpdate = true;
+    this.trailMat.opacity = 0.72;
+    this.trailFadeTimer = 0;
+    this.lastTrailSampleSec = 0;
+    this.trailLine.visible = true;
 
     this.activeShot = {
       trajectory,
@@ -1098,26 +1350,44 @@ export class MortarSceneManager {
       child.geometry?.dispose();
       this.cratersGroup.remove(child);
     }
+    this.smolderPoints = [];
     this.impactRing.visible = false;
+    this.trailLine.visible = false;
     this.requestRender();
   }
 
   private spawnCrater(pos: Vec3): void {
     const crater = new THREE.Mesh(
-      new THREE.CircleGeometry(3.2, 18),
-      new THREE.MeshBasicMaterial({
-        color: 0x1e1a16,
-        transparent: true,
-        opacity: 0.88,
-        depthWrite: false,
-      })
+      new THREE.PlaneGeometry(7.6, 7.6),
+      this.craterMaterial
     );
     crater.rotation.x = -Math.PI / 2;
-    crater.position.set(pos.x, pos.y + 0.12, pos.z);
+    crater.rotation.z = Math.random() * Math.PI * 2;
+    crater.position.set(pos.x, pos.y + 0.08, pos.z);
     this.cratersGroup.add(crater);
 
     this.impactRing.position.set(pos.x, pos.y + 0.22, pos.z);
     this.impactRing.visible = true;
+  }
+
+  private spawnShockwave(
+    x: number,
+    y: number,
+    z: number,
+    startRadius: number,
+    endRadius: number,
+    life: number
+  ): void {
+    const sw = this.shockwaves.find((s) => !s.active) ?? this.shockwaves[0];
+    sw.active = true;
+    sw.age = 0;
+    sw.life = life;
+    sw.startRadius = startRadius;
+    sw.endRadius = endRadius;
+    sw.mesh.position.set(x, y, z);
+    sw.mesh.scale.setScalar(startRadius);
+    sw.mat.opacity = 0.85;
+    sw.mesh.visible = true;
   }
 
   private spawnBlastParticles(
@@ -1137,30 +1407,41 @@ export class MortarSceneManager {
       p.y = y + Math.random() * 0.6 * scaleMul;
       p.z = z + (Math.random() - 0.5) * 1.4 * scaleMul;
       const angle = Math.random() * Math.PI * 2;
-      const spread = (1.5 + Math.random() * 5.5) * scaleMul;
+      const spread = (1.5 + Math.random() * 5.8) * scaleMul;
       p.vx = Math.cos(angle) * spread;
-      p.vy = (isFire ? 6 : 3.5 + Math.random() * 8) * scaleMul;
+      p.vy = (isFire ? 6.5 : 3.6 + Math.random() * 8.5) * scaleMul;
       p.vz = Math.sin(angle) * spread;
       p.age = 0;
-      p.life = isFire ? 0.38 + Math.random() * 0.2 : 2.6 + Math.random() * 2.2;
-      p.startScale = (isFire ? 1.2 : 1.0) * scaleMul;
-      p.endScale = (isFire ? 3.8 : 7.5) * scaleMul;
+      p.life = isFire ? 0.38 + Math.random() * 0.22 : 2.8 + Math.random() * 2.4;
+      p.startScale = (isFire ? 1.25 : 1.05) * scaleMul;
+      p.endScale = (isFire ? 4.0 : 8.2) * scaleMul;
       p.isFire = isFire;
     }
   }
 
   private isLoopActive(): boolean {
+    if (!this.isSoftwareGl) {
+      // On GPU, run silky 60Hz ambient wind/cloud/title-orbit animation smoothly
+      return true;
+    }
     const mortarMoving =
       Math.abs(this.targetMortarElevRad - this.currentMortarElevRad) > 0.0005 ||
       Math.abs(this.targetMortarAzRad - this.currentMortarAzRad) > 0.0005 ||
       Math.abs(this.targetMortarGonRad - this.currentMortarGonRad) > 0.0005 ||
       this.recoilOffset > 0.001 ||
-      this.muzzleFlashLight.intensity > 0.05;
+      this.muzzleFlashLight.intensity > 0.05 ||
+      this.impactFlashLight.intensity > 0.05 ||
+      this.cameraTrauma > 0.01;
     const particlesAlive = this.particles.some((p) => p.active);
+    const shockwavesAlive = this.shockwaves.some((s) => s.active);
+    const fovMoving = Math.abs(this.mainCamera.fov - this.targetFov) > 0.05;
     return Boolean(
       this.activeShot ||
         mortarMoving ||
         particlesAlive ||
+        shockwavesAlive ||
+        fovMoving ||
+        this.trailFadeTimer > 0 ||
         this.cameraTransitioning
     );
   }
@@ -1207,7 +1488,21 @@ export class MortarSceneManager {
 
   private stepSimulation(dt: number): void {
     this.simTimeSec += dt;
+
+    // Wind-driven grass waves, cloud shadow drift, high-altitude cloud canopy, and camo net flutter
+    const windRad = milsToRad(this.windDirMils);
+    const windDirX = -Math.sin(windRad);
+    const windDirZ = Math.cos(windRad);
     this.vegetation.updateWind(this.simTimeSec, this.windSpeedMs, this.windDirMils);
+    this.terrainHandle.updateShader(this.simTimeSec, windDirX, windDirZ, false);
+    this.pitPropsHandle.updateWind(this.simTimeSec, Math.min(1.6, this.windSpeedMs / 8));
+    this.cloudSystem.update(
+      this.simTimeSec,
+      windDirX,
+      windDirZ,
+      this.windSpeedMs,
+      this.sunDir
+    );
 
     // Smooth mortar aiming articulation
     this.currentMortarElevRad = THREE.MathUtils.damp(
@@ -1216,16 +1511,16 @@ export class MortarSceneManager {
       9,
       dt
     );
-    // Shortest-angle azimuth interpolation
     let azDiff = this.targetMortarAzRad - this.currentMortarAzRad;
     if (azDiff > Math.PI) azDiff -= Math.PI * 2;
     if (azDiff < -Math.PI) azDiff += Math.PI * 2;
     this.currentMortarAzRad += azDiff * (1 - Math.exp(-9 * dt));
-    // Shortest-angle goniometer interpolation for panoramic sight head
+
     let gonDiff = this.targetMortarGonRad - this.currentMortarGonRad;
     if (gonDiff > Math.PI) gonDiff -= Math.PI * 2;
     if (gonDiff < -Math.PI) gonDiff += Math.PI * 2;
     this.currentMortarGonRad += gonDiff * (1 - Math.exp(-11 * dt));
+
     this.recoilOffset = THREE.MathUtils.damp(this.recoilOffset, 0, 12, dt);
     this.muzzleFlashLight.intensity = THREE.MathUtils.damp(
       this.muzzleFlashLight.intensity,
@@ -1233,6 +1528,13 @@ export class MortarSceneManager {
       24,
       dt
     );
+    this.impactFlashLight.intensity = THREE.MathUtils.damp(
+      this.impactFlashLight.intensity,
+      0,
+      14,
+      dt
+    );
+    this.cameraTrauma = Math.max(0, this.cameraTrauma - dt * 1.45);
 
     this.mortarRig.updatePose(
       this.currentMortarElevRad,
@@ -1241,16 +1543,41 @@ export class MortarSceneManager {
       this.currentMortarGonRad
     );
 
-    // Smooth camera preset transitions
-    if (this.cameraTransitioning) {
+    // Smooth FOV easing
+    if (Math.abs(this.mainCamera.fov - this.targetFov) > 0.02) {
+      this.mainCamera.fov = THREE.MathUtils.damp(this.mainCamera.fov, this.targetFov, 7, dt);
+      this.mainCamera.updateProjectionMatrix();
+    }
+
+    // Live title-screen cinematic orbit (GPU) or smooth preset transitions
+    if (this.titleOrbit && !this.cameraTransitioning && !this.isSoftwareGl) {
+      const baseY = groundHeightAt(0, 0);
+      this.titleOrbitAngle += dt * 0.095;
+      const rad = 4.35;
+      this.mainCamera.position.set(
+        Math.sin(this.titleOrbitAngle) * rad,
+        baseY + 1.82 + Math.sin(this.simTimeSec * 0.35) * 0.08,
+        Math.cos(this.titleOrbitAngle) * rad
+      );
+      this.controls.target.set(-0.85, baseY + 0.88, -0.35);
+    } else if (this.cameraTransitioning) {
       const alpha = 1 - Math.exp(-7 * dt);
       this.mainCamera.position.lerp(this.cameraGoalPos, alpha);
       this.controls.target.lerp(this.cameraGoalTarget, alpha);
       if (
-        this.mainCamera.position.distanceTo(this.cameraGoalPos) < 0.05 &&
-        this.controls.target.distanceTo(this.cameraGoalTarget) < 0.05
+        this.mainCamera.position.distanceTo(this.cameraGoalPos) < 0.04 &&
+        this.controls.target.distanceTo(this.cameraGoalTarget) < 0.04
       ) {
         this.cameraTransitioning = false;
+      }
+    }
+
+    // Fade out shell vapor ribbon after impact
+    if (this.trailFadeTimer > 0) {
+      this.trailFadeTimer = Math.max(0, this.trailFadeTimer - dt);
+      this.trailMat.opacity = 0.72 * (this.trailFadeTimer / 3.2);
+      if (this.trailFadeTimer === 0) {
+        this.trailLine.visible = false;
       }
     }
 
@@ -1260,10 +1587,22 @@ export class MortarSceneManager {
       shot.elapsedFlightSec += dt * this.timeScale;
 
       if (shot.elapsedFlightSec >= shot.trajectory.flightTime) {
-        // Impact!
         shot.impacted = true;
         this.shellMesh.visible = false;
         const imp = shot.trajectory.impact;
+
+        // Append exact impact endpoint to trail ribbon and start slow fade
+        if (this.trailCount < MAX_TRAIL_POINTS) {
+          const idx = this.trailCount * 3;
+          this.trailPositions[idx] = imp.x;
+          this.trailPositions[idx + 1] = imp.y;
+          this.trailPositions[idx + 2] = imp.z;
+          this.trailCount++;
+          this.trailLine.geometry.setDrawRange(0, this.trailCount);
+          this.trailLine.geometry.attributes.position.needsUpdate = true;
+        }
+        this.trailFadeTimer = 3.2;
+
         if (this.cameraPreset === 'follow_shell') {
           const finalPt = sampleTrajectoryAtTime(shot.trajectory, shot.trajectory.flightTime);
           const chase = computeShellChaseCamera({
@@ -1289,8 +1628,21 @@ export class MortarSceneManager {
           this.controls.update();
           this.controls.enableDamping = prevDamping;
         }
+
         this.spawnCrater(imp);
-        this.spawnBlastParticles(imp.x, imp.y + 0.5, imp.z, 34, 2.8, true);
+        this.spawnBlastParticles(imp.x, imp.y + 0.5, imp.z, 40, 3.0, true);
+        this.spawnShockwave(imp.x, imp.y + 0.16, imp.z, 1.4, 26, 0.72);
+        this.impactFlashLight.position.set(imp.x, imp.y + 4.5, imp.z);
+        this.impactFlashLight.intensity = 65;
+        this.impactFireballMesh.position.set(imp.x, imp.y + 1.2, imp.z);
+        this.impactFireballMesh.visible = true;
+        this.impactFireballAge = 0;
+
+        const distToCam = this.mainCamera.position.distanceTo(_vec3A.set(imp.x, imp.y, imp.z));
+        if (distToCam < 250) {
+          this.cameraTrauma = Math.min(1, this.cameraTrauma + 0.55);
+        }
+
         mortarAudio.playImpactExplosion(1);
         this.callbacks.onFlightProgress?.(
           shot.trajectory.flightTime,
@@ -1305,6 +1657,26 @@ export class MortarSceneManager {
         _vec3B.set(pt.vx, pt.vy, pt.vz).normalize();
         _quat.setFromUnitVectors(_up, _vec3B);
         this.shellMesh.quaternion.copy(_quat);
+
+        // Append vapor trail sample + subtle trailing smoke puffs
+        const trailInterval = Math.max(0.06, shot.trajectory.flightTime / (MAX_TRAIL_POINTS - 4));
+        if (
+          shot.elapsedFlightSec - this.lastTrailSampleSec >= trailInterval &&
+          this.trailCount < MAX_TRAIL_POINTS - 1
+        ) {
+          this.lastTrailSampleSec = shot.elapsedFlightSec;
+          const idx = this.trailCount * 3;
+          this.trailPositions[idx] = pt.x;
+          this.trailPositions[idx + 1] = pt.y;
+          this.trailPositions[idx + 2] = pt.z;
+          this.trailCount++;
+          this.trailLine.geometry.setDrawRange(0, this.trailCount);
+          this.trailLine.geometry.attributes.position.needsUpdate = true;
+
+          if (this.trailCount % 2 === 0 && shot.elapsedFlightSec < 4.5) {
+            this.spawnBlastParticles(pt.x, pt.y, pt.z, 1, 0.16, false);
+          }
+        }
 
         if (this.cameraPreset === 'follow_shell') {
           const chase = computeShellChaseCamera({
@@ -1339,7 +1711,51 @@ export class MortarSceneManager {
       }
     }
 
-    // Update pooled particles
+    // Smoldering smoke puffs on hit targets
+    if (this.smolderPoints.length > 0 && !this.isSoftwareGl) {
+      this.smolderEmitTimer += dt;
+      if (this.smolderEmitTimer > 0.42) {
+        this.smolderEmitTimer = 0;
+        for (const sp of this.smolderPoints) {
+          this.spawnBlastParticles(sp.x, sp.y, sp.z, 1, 0.72, false);
+        }
+      }
+    }
+
+    // Update shockwave rings
+    for (const sw of this.shockwaves) {
+      if (!sw.active) continue;
+      sw.age += dt;
+      if (sw.age >= sw.life) {
+        sw.active = false;
+        sw.mesh.visible = false;
+        continue;
+      }
+      const u = sw.age / sw.life;
+      const easeOut = 1 - Math.pow(1 - u, 2.2);
+      const r = THREE.MathUtils.lerp(sw.startRadius, sw.endRadius, easeOut);
+      sw.mesh.scale.setScalar(r);
+      sw.mat.opacity = 0.8 * Math.pow(1 - u, 1.8);
+    }
+
+    // Update transient impact fireball
+    if (this.impactFireballMesh.visible) {
+      this.impactFireballAge += dt;
+      const fbLife = 0.36;
+      if (this.impactFireballAge >= fbLife) {
+        this.impactFireballMesh.visible = false;
+      } else {
+        const u = this.impactFireballAge / fbLife;
+        const s = THREE.MathUtils.lerp(1.6, 8.2, Math.sqrt(u));
+        this.impactFireballMesh.scale.set(s, s * 0.82, s);
+        this.impactFireballMat.opacity = 0.92 * (1 - u);
+        this.impactFireballMat.color.setHex(u < 0.35 ? 0xffe08a : 0xff7b29);
+      }
+    }
+
+    // Update pooled particles with wind advection
+    const windAdvX = windDirX * this.windSpeedMs * 0.42;
+    const windAdvZ = windDirZ * this.windSpeedMs * 0.42;
     let anyParticleUpdated = false;
     for (let i = 0; i < this.particles.length; i++) {
       const p = this.particles[i];
@@ -1353,9 +1769,9 @@ export class MortarSceneManager {
         continue;
       }
       const u = p.age / p.life;
-      p.x += p.vx * dt;
+      p.x += (p.vx + (p.isFire ? 0 : windAdvX * u)) * dt;
       p.y += p.vy * dt;
-      p.z += p.vz * dt;
+      p.z += (p.vz + (p.isFire ? 0 : windAdvZ * u)) * dt;
       p.vx *= 1 - 1.4 * dt;
       p.vz *= 1 - 1.4 * dt;
       p.vy *= 1 - 0.8 * dt;
@@ -1369,9 +1785,9 @@ export class MortarSceneManager {
       this.particleMesh.setMatrixAt(i, _mat4);
 
       if (p.isFire) {
-        _color.setHex(u < 0.4 ? 0xffb347 : 0xe05a2b);
+        _color.setHex(u < 0.4 ? 0xffc663 : 0xe05a2b);
       } else {
-        const g = THREE.MathUtils.lerp(0.28, 0.62, u);
+        const g = THREE.MathUtils.lerp(0.26, 0.64, u);
         _color.setRGB(g, g, g);
       }
       this.particleMesh.setColorAt(i, _color);
@@ -1389,6 +1805,10 @@ export class MortarSceneManager {
       Boolean(this.activeShot && !this.activeShot.impacted);
     if (!isChasingShell) {
       this.controls.update();
+      const minCamY = groundHeightAt(this.mainCamera.position.x, this.mainCamera.position.z) + 0.55;
+      if (this.mainCamera.position.y < minCamY) {
+        this.mainCamera.position.y = minCamY;
+      }
     }
   }
 
@@ -1398,11 +1818,26 @@ export class MortarSceneManager {
     const height = this.container.clientHeight || canvas.clientHeight;
     if (width <= 0 || height <= 0) return;
 
+    // Apply decaying trauma camera micro-shake right before render and restore cleanly
+    const shakeSq = this.cameraTrauma * this.cameraTrauma;
+    const hasShake = shakeSq > 0.0005;
+    if (hasShake) {
+      _vec3CamSave.copy(this.mainCamera.position);
+      const amp = shakeSq * 0.16;
+      this.mainCamera.position.x += Math.sin(this.simTimeSec * 47.0) * amp;
+      this.mainCamera.position.y += Math.cos(this.simTimeSec * 53.0) * amp * 0.8;
+      this.mainCamera.position.z += Math.sin(this.simTimeSec * 41.0 + 1.3) * amp;
+    }
+
     // 1. Main 3D Viewport
     this.renderer.setScissorTest(false);
     this.renderer.setViewport(0, 0, width, height);
     this.renderer.clear(true, true, true);
     this.renderer.render(this.scene, this.mainCamera);
+
+    if (hasShake) {
+      this.mainCamera.position.copy(_vec3CamSave);
+    }
 
     // 2. Separate UAV Drone Video Viewport (if mounted & visible)
     if (this.droneVisible && this.droneContainer) {
@@ -1419,9 +1854,15 @@ export class MortarSceneManager {
           this.droneCamera.updateProjectionMatrix();
 
           const isFlir = this.droneVisionMode === 'flir';
+          const windRad = milsToRad(this.windDirMils);
+          const windDirX = -Math.sin(windRad);
+          const windDirZ = Math.cos(windRad);
+
           if (isFlir) {
             this.sky.visible = false;
+            this.cloudSystem.setFlirMode(true);
             this.vegetation.setFlirMode(true);
+            this.terrainHandle.updateShader(this.simTimeSec, windDirX, windDirZ, true);
             this.scene.background = this.flirBg;
             this.fog.color.copy(this.flirBg);
             this.terrainMat.color.setHex(0x3a403f);
@@ -1431,7 +1872,7 @@ export class MortarSceneManager {
             for (const m of this.heatMeshes) {
               const mat = m.material as THREE.MeshStandardMaterial;
               mat.emissive.setHex(0xe8ede8);
-              mat.emissiveIntensity = 1.15;
+              mat.emissiveIntensity = 1.25;
             }
           }
 
@@ -1444,13 +1885,15 @@ export class MortarSceneManager {
 
           if (isFlir) {
             this.sky.visible = true;
+            this.cloudSystem.setFlirMode(false);
             this.vegetation.setFlirMode(false);
+            this.terrainHandle.updateShader(this.simTimeSec, windDirX, windDirZ, false);
             this.scene.background = this.daylightBg;
-            this.fog.color.setHex(0xa4b8c4);
+            this.fog.color.setHex(0xa5b9c9);
             this.terrainMat.color.setHex(0xffffff);
-            this.sunLight.intensity = 2.25;
-            this.rimLight.intensity = 0.55;
-            this.hemiLight.intensity = 0.88;
+            this.sunLight.intensity = 3.3;
+            this.rimLight.intensity = 0.28;
+            this.hemiLight.intensity = 0.54;
             for (const m of this.heatMeshes) {
               const mat = m.material as THREE.MeshStandardMaterial;
               mat.emissive.setHex(0x000000);
@@ -1478,6 +1921,10 @@ export class MortarSceneManager {
       }
       this.renderDirty = false;
       this.controls.update();
+      const minCamY = groundHeightAt(this.mainCamera.position.x, this.mainCamera.position.z) + 0.55;
+      if (this.mainCamera.position.y < minCamY) {
+        this.mainCamera.position.y = minCamY;
+      }
       this.renderFrame();
       const done = () => {
         this.renderBusy = false;
@@ -1559,6 +2006,20 @@ export class MortarSceneManager {
     this.attachDroneViewport(null);
     this.trajectoryLine.geometry.dispose();
     (this.trajectoryLine.material as THREE.Material).dispose();
+    this.trailLine.geometry.dispose();
+    this.trailMat.dispose();
+    this.craterMaterial.dispose();
+    this.craterTexture.dispose();
+    this.cloudPuffTex.dispose();
+    this.cirrusTex.dispose();
+    this.cloudSystem.dispose();
+    this.envRenderTarget?.dispose();
+    for (const sw of this.shockwaves) {
+      sw.mesh.geometry.dispose();
+      sw.mat.dispose();
+    }
+    this.impactFireballMesh.geometry.dispose();
+    this.impactFireballMat.dispose();
     while (this.trajectoryImpactGroup.children.length > 0) {
       const child = this.trajectoryImpactGroup.children.pop() as THREE.Object3D;
       if ((child as THREE.Mesh).geometry) (child as THREE.Mesh).geometry.dispose();

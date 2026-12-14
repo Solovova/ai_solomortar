@@ -32,8 +32,8 @@ export const FiringTableModal: React.FC<FiringTableModalProps> = ({
       aria-modal="true"
       aria-labelledby="firing-table-title"
     >
-      <div className="w-full max-w-3xl max-h-[85vh] flex flex-col rounded bg-[#191e1c] border border-white/15 shadow-2xl overflow-hidden">
-        <div className="flex items-center justify-between px-5 py-3.5 bg-[#151917] border-b border-white/10">
+      <div className="w-full max-w-3xl max-h-[85vh] flex flex-col rounded bg-[#171c1a] border border-white/15 shadow-2xl overflow-hidden">
+        <div className="flex items-center justify-between px-5 py-3.5 bg-[#141816] border-b border-white/10">
           <div>
             <h2
               id="firing-table-title"
@@ -41,7 +41,7 @@ export const FiringTableModal: React.FC<FiringTableModalProps> = ({
             >
               Таблиці стрільби 120-мм міномета (ОФ-843Б)
             </h2>
-            <p className="text-xs text-[#a1aba2] mt-0.5">
+            <p className="text-xs text-[#9ea89f] mt-0.5">
               Шкала прицілу (зменшення при збільшенні кута): 1000 = 45° · 900 = 51° · 333 = 85° · Умови: +15°C · 750 мм рт. ст. · штиль
             </p>
           </div>
@@ -49,23 +49,23 @@ export const FiringTableModal: React.FC<FiringTableModalProps> = ({
             type="button"
             onClick={onClose}
             aria-label="Закрити таблиці стрільби"
-            className="p-1.5 rounded hover:bg-white/10 text-[#a1aba2] hover:text-[#eef2ee]"
+            className="p-1.5 rounded hover:bg-white/10 text-[#9ea89f] hover:text-[#eef2ee] cursor-pointer"
           >
             <X className="w-5 h-5" />
           </button>
         </div>
 
         {/* Charge Selector */}
-        <div className="flex items-center gap-1.5 px-5 py-2.5 bg-[#151917]/60 border-b border-white/10 overflow-x-auto">
+        <div className="flex items-center gap-1.5 px-5 py-2.5 bg-[#141816]/80 border-b border-white/10 overflow-x-auto">
           {CHARGES.map((c) => (
             <button
               key={c.id}
               type="button"
               onClick={() => setTabCharge(c.id)}
-              className={`px-3 py-1.5 text-xs font-medium rounded whitespace-nowrap transition-colors ${
+              className={`px-3 py-1.5 text-xs font-medium rounded whitespace-nowrap transition-colors cursor-pointer ${
                 tabCharge === c.id
-                  ? 'bg-[#d99b26] text-[#111413] font-semibold'
-                  : 'bg-[#212825] text-[#a1aba2] hover:text-[#eef2ee]'
+                  ? 'bg-[#d99b26] text-[#101312] font-semibold'
+                  : 'bg-[#202724] text-[#9ea89f] hover:text-[#eef2ee]'
               }`}
             >
               {c.shortName} ({c.muzzleVelocity} м/с)
@@ -73,7 +73,7 @@ export const FiringTableModal: React.FC<FiringTableModalProps> = ({
           ))}
         </div>
 
-        <div className="px-5 py-2.5 text-xs text-[#a1aba2] bg-[#191e1c] border-b border-white/10 flex flex-wrap gap-x-4 gap-y-1">
+        <div className="px-5 py-2.5 text-xs text-[#9ea89f] bg-[#171c1a] border-b border-white/10 flex flex-wrap gap-x-4 gap-y-1">
           <span>
             <strong className="text-[#eef2ee]">{spec.name}</strong>
           </span>
@@ -84,16 +84,16 @@ export const FiringTableModal: React.FC<FiringTableModalProps> = ({
         </div>
 
         {/* Table */}
-        <div className="flex-1 overflow-y-auto px-5 py-3">
+        <div className="flex-1 overflow-y-auto px-5 pb-3">
           <table className="w-full text-left border-collapse text-xs">
-            <thead>
-              <tr className="border-b border-white/15 text-[#a1aba2]">
-                <th className="py-2 pr-3 font-medium">Дальність (м)</th>
-                <th className="py-2 pr-3 font-medium">Приціл (тис)</th>
-                <th className="py-2 pr-3 font-medium">Час польоту (с)</th>
-                <th className="py-2 pr-3 font-medium">Висота траєкт. (м)</th>
-                <th className="py-2 pr-3 font-medium">ΔD на 0-10 тис (м)</th>
-                <th className="py-2 text-right font-medium">Дія</th>
+            <thead className="sticky top-0 bg-[#171c1a] z-10">
+              <tr className="border-b border-white/15 text-[#9ea89f]">
+                <th className="py-2.5 pr-3 font-medium">Дальність (м)</th>
+                <th className="py-2.5 pr-3 font-medium">Приціл (тис)</th>
+                <th className="py-2.5 pr-3 font-medium">Час польоту (с)</th>
+                <th className="py-2.5 pr-3 font-medium">Висота траєкт. (м)</th>
+                <th className="py-2.5 pr-3 font-medium">ΔD на 0-10 тис (м)</th>
+                <th className="py-2.5 text-right font-medium">Дія</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-white/5 font-mono-tabular">

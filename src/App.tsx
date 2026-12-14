@@ -84,9 +84,10 @@ export default function App() {
   weatherRef.current = weather;
   orientationRef.current = orientation;
 
-  // Sync body dataset.state
+  // Sync body dataset.state & title screen live camera orbit
   useEffect(() => {
     document.body.dataset.state = phase;
+    sceneRef.current?.setTitleOrbit(phase === 'title');
   }, [phase]);
 
   // Unlock Web Audio cleanly on first gesture & handle Title start (Enter / Space)
@@ -143,6 +144,10 @@ export default function App() {
           },
         ]);
 
+        if (obs.status === 'hit' || obs.status === 'destroyed') {
+          manager.markTargetDamaged(target.position);
+        }
+
         if (obs.status === 'destroyed') {
           window.setTimeout(() => {
             setPhase('gameover');
@@ -152,6 +157,7 @@ export default function App() {
     });
 
     sceneRef.current = manager;
+    manager.setTitleOrbit(phase === 'title');
     manager.setOrientation(orientation);
     manager.setMortarSettings(settings, weather);
     manager.setTimeScale(timeScale);
@@ -288,51 +294,55 @@ export default function App() {
         className="fixed inset-0 z-0 w-full h-full"
       />
 
-      {/* Top Navigation & Mission Bar */}
-      <TopBar
-        mode={mode}
-        onModeChange={(m) => {
-          setMode(m);
-          if (m === 'combat' && trajectoryPreview) {
-            setTrajectoryPreview(false);
-            sceneRef.current?.setTrajectoryPreview(false, settings, weather);
-          }
-        }}
-        weather={weather}
-        activeTarget={activeTarget}
-        muted={muted}
-        onToggleMute={() => {
-          const next = !muted;
-          setMuted(next);
-          mortarAudio.muted = next;
-        }}
-        onOpenTables={() => setTablesOpen(true)}
-        onResetMission={handleResetMission}
-      />
+      {/* Top Navigation & Mission Bar (hidden on Title screen so 3D view is uncluttered) */}
+      {phase !== 'title' && (
+        <TopBar
+          mode={mode}
+          onModeChange={(m) => {
+            setMode(m);
+            if (m === 'combat' && trajectoryPreview) {
+              setTrajectoryPreview(false);
+              sceneRef.current?.setTrajectoryPreview(false, settings, weather);
+            }
+          }}
+          weather={weather}
+          activeTarget={activeTarget}
+          muted={muted}
+          onToggleMute={() => {
+            const next = !muted;
+            setMuted(next);
+            mortarAudio.muted = next;
+          }}
+          onOpenTables={() => setTablesOpen(true)}
+          onResetMission={handleResetMission}
+        />
+      )}
 
       {/* Separate UAV Drone Video Window */}
-      <DroneWindow
-        visible={droneVisible}
-        onToggleVisible={setDroneVisible}
-        viewportRef={droneViewportRef}
-        visionMode={droneVisionMode}
-        onVisionModeChange={(vm) => {
-          setDroneVisionMode(vm);
-          sceneRef.current?.setDroneVisionMode(vm);
-        }}
-        zoom={droneZoom}
-        onZoomChange={(z) => {
-          setDroneZoom(z);
-          sceneRef.current?.setDroneZoom(z);
-        }}
-        activeTarget={activeTarget}
-        lastShot={lastShot}
-        onFocusTarget={() => sceneRef.current?.focusDroneOnTarget(activeTarget)}
-        onFocusImpact={() => {
-          if (lastShot) sceneRef.current?.focusDroneOnImpact(lastShot.impact);
-        }}
-        flightActive={flightState.active}
-      />
+      {phase === 'playing' && (
+        <DroneWindow
+          visible={droneVisible}
+          onToggleVisible={setDroneVisible}
+          viewportRef={droneViewportRef}
+          visionMode={droneVisionMode}
+          onVisionModeChange={(vm) => {
+            setDroneVisionMode(vm);
+            sceneRef.current?.setDroneVisionMode(vm);
+          }}
+          zoom={droneZoom}
+          onZoomChange={(z) => {
+            setDroneZoom(z);
+            sceneRef.current?.setDroneZoom(z);
+          }}
+          activeTarget={activeTarget}
+          lastShot={lastShot}
+          onFocusTarget={() => sceneRef.current?.focusDroneOnTarget(activeTarget)}
+          onFocusImpact={() => {
+            if (lastShot) sceneRef.current?.focusDroneOnImpact(lastShot.impact);
+          }}
+          flightActive={flightState.active}
+        />
+      )}
 
       {/* Collapsible Fire Direction Calculator & Aiming Console */}
       {phase === 'playing' && (

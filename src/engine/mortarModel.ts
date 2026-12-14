@@ -5,7 +5,7 @@ export interface MortarRig {
   turntable: THREE.Group; // Rotates for azimuth around Y
   barrelPivot: THREE.Group; // Elevates barrel around X
   barrelRecoilGroup: THREE.Group; // Slides along barrel axis during recoil
-  bipodGroup: THREE.Group; // Follows barrel elevation proportionally
+  bipodGroup: THREE.Group; // Articulated bipod tracking barrel collar
   sightHousing: THREE.Group; // MPM-44M panoramic sight body (stays vertical)
   sightPanoramaHead: THREE.Group; // Rotating panoramic objective head driven by goniometer
   muzzlePoint: THREE.Object3D;
@@ -18,90 +18,189 @@ export interface MortarRig {
 }
 
 /**
- * Builds a 12-part procedural 120mm Mortar (2B11 / M120 style) with articulated
- * baseplate, turntable, barrel with cooling ribs, shock absorbers, bipod legs,
- * elevating/traversing screws, and MPM-44M optical sight.
+ * Builds a high-detail composite 120mm Mortar (2B11 / M120 style) with:
+ * - Corrugated stamped steel baseplate with radial ribs, earth spades, gussets, and carry handles
+ * - Stepped LatheGeometry 120mm barrel with cooling rings, muzzle safety collar, bore inner chamfer, and dual hydraulic shock absorbers
+ * - Articulated bipod-carriage with dynamic collar tracking, Acme elevating screw, spoked traversing/elevating handwheels, and shock struts
+ * - Precision MPM-44M panoramic sight with engraved mil-scale drum & goniometer ring, spirit level vials, collimator rib, and AR-coated optical lens
  *
  * Coordinate convention:
  * - At azimuthRad = 0, mortar faces North (-Z).
  * - Rotating turntable.rotation.y = -azimuthRad turns clockwise toward East (+X).
  * - Barrel points forward (-Z) & upward (+Y) at elevationRad above horizontal.
  */
-export function create120mmMortarRig(metalBump: THREE.CanvasTexture): MortarRig {
+export function create120mmMortarRig(
+  metalBump: THREE.CanvasTexture,
+  sightScaleTex: THREE.CanvasTexture,
+  isSoftwareGl = false
+): MortarRig {
   const root = new THREE.Group();
   root.name = 'Mortar120mm';
 
-  // Calibrated PBR materials with >= 0.25 roughness contrast
-  const oliveArmorMat = new THREE.MeshStandardMaterial({
-    color: 0x3f4a36,
-    roughness: 0.62,
+  // Calibrated PBR materials with strong roughness & metalness contrast
+  const oliveArmorMat = new THREE.MeshPhysicalMaterial({
+    color: 0x414d37,
+    roughness: 0.56,
+    metalness: 0.30,
+    clearcoat: 0.16,
+    clearcoatRoughness: 0.65,
+    bumpMap: metalBump,
+    bumpScale: 0.009,
+  });
+
+  const gunmetalSteelMat = new THREE.MeshPhysicalMaterial({
+    color: 0x252a29,
+    roughness: 0.30,
+    metalness: 0.86,
+    anisotropy: 0.45,
+    bumpMap: metalBump,
+    bumpScale: 0.006,
+  });
+
+  const darkBoreMat = new THREE.MeshStandardMaterial({
+    color: 0x141716,
+    roughness: 0.38,
+    metalness: 0.90,
+  });
+
+  const chromePistonMat = new THREE.MeshPhysicalMaterial({
+    color: 0xc9cfd1,
+    roughness: 0.14,
+    metalness: 0.96,
+    anisotropy: 0.72,
+    clearcoat: 0.25,
+  });
+
+  const brassDialMat = new THREE.MeshPhysicalMaterial({
+    color: 0xc2933f,
+    roughness: 0.24,
+    metalness: 0.90,
+    anisotropy: 0.55,
+  });
+
+  const sightScaleMat = new THREE.MeshStandardMaterial({
+    color: 0xffffff,
+    map: sightScaleTex,
+    roughness: 0.34,
+    metalness: 0.65,
+  });
+
+  const rubberMat = new THREE.MeshStandardMaterial({
+    color: 0x1a1c1b,
+    roughness: 0.90,
+    metalness: 0.04,
+  });
+
+  const spiritLevelMat = new THREE.MeshStandardMaterial({
+    color: 0x9cf068,
+    emissive: 0x3b8a24,
+    emissiveIntensity: 0.55,
+    roughness: 0.12,
+    metalness: 0.1,
+  });
+
+  const opticGlassMat = new THREE.MeshPhysicalMaterial({
+    color: 0x1b7c84,
+    roughness: 0.06,
     metalness: 0.28,
-    bumpMap: metalBump,
-    bumpScale: 0.008,
+    ior: 1.56,
+    clearcoat: 1.0,
+    clearcoatRoughness: 0.06,
+    reflectivity: 0.95,
+    transmission: isSoftwareGl ? 0 : 0.35,
+    thickness: 0.04,
   });
 
-  const gunmetalSteelMat = new THREE.MeshStandardMaterial({
-    color: 0x262b2a,
-    roughness: 0.32,
-    metalness: 0.82,
-    bumpMap: metalBump,
-    bumpScale: 0.005,
-  });
-
-  const chromePistonMat = new THREE.MeshStandardMaterial({
-    color: 0xc2c7c9,
-    roughness: 0.16,
-    metalness: 0.94,
-  });
-
-  const brassDialMat = new THREE.MeshStandardMaterial({
-    color: 0xb88b3a,
-    roughness: 0.28,
-    metalness: 0.88,
-  });
-
-  const opticGlassMat = new THREE.MeshStandardMaterial({
-    color: 0x267e82,
-    roughness: 0.08,
-    metalness: 0.45,
-  });
-
-  // 1. Heavy Circular Corrugated Baseplate (Опорна плита) - anchored at y = 0
+  // 1. Heavy Circular Stamped Baseplate (Опорна плита 2Б11) - anchored at y = 0
   const baseplateGroup = new THREE.Group();
-  const baseDisc = new THREE.Mesh(
-    new THREE.CylinderGeometry(0.56, 0.62, 0.09, 24),
-    oliveArmorMat
-  );
-  baseDisc.position.y = 0.045;
+  const baseProfile = [
+    new THREE.Vector2(0.0, 0.02),
+    new THREE.Vector2(0.64, 0.02),
+    new THREE.Vector2(0.64, 0.055),
+    new THREE.Vector2(0.58, 0.095),
+    new THREE.Vector2(0.24, 0.105),
+    new THREE.Vector2(0.20, 0.14),
+    new THREE.Vector2(0.0, 0.14),
+  ];
+  const baseDiscGeo = new THREE.LatheGeometry(baseProfile, 28);
+  const baseDisc = new THREE.Mesh(baseDiscGeo, oliveArmorMat);
   baseDisc.castShadow = true;
   baseDisc.receiveShadow = true;
   baseplateGroup.add(baseDisc);
 
-  // Radial stiffening ribs on baseplate
-  for (let i = 0; i < 6; i++) {
-    const rib = new THREE.Mesh(
-      new THREE.BoxGeometry(0.055, 0.07, 0.98),
-      oliveArmorMat
-    );
-    rib.position.y = 0.095;
-    rib.rotation.y = (i * Math.PI) / 6;
-    rib.castShadow = true;
-    baseplateGroup.add(rib);
-  }
-
-  // Ball socket cup at center of baseplate
-  const socketCup = new THREE.Mesh(
-    new THREE.CylinderGeometry(0.16, 0.22, 0.16, 16),
+  // Outer perimeter welded rim ring
+  const rimRing = new THREE.Mesh(
+    new THREE.TorusGeometry(0.60, 0.024, 8, 32),
     gunmetalSteelMat
   );
-  socketCup.position.y = 0.14;
+  rimRing.rotation.x = Math.PI / 2;
+  rimRing.position.y = 0.068;
+  rimRing.castShadow = true;
+  baseplateGroup.add(rimRing);
+
+  // 6 Radial stiffening ribs + earth anchor cleats + bolt heads
+  for (let i = 0; i < 6; i++) {
+    const ang = (i * Math.PI) / 6;
+    const rib = new THREE.Mesh(
+      new THREE.BoxGeometry(0.054, 0.065, 1.08),
+      oliveArmorMat
+    );
+    rib.position.y = 0.098;
+    rib.rotation.y = ang;
+    rib.castShadow = true;
+    rib.receiveShadow = true;
+    baseplateGroup.add(rib);
+
+    for (const dir of [-1, 1]) {
+      const bolt = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.016, 0.016, 0.024, 6),
+        gunmetalSteelMat
+      );
+      bolt.position.set(
+        Math.sin(ang) * 0.48 * dir,
+        0.132,
+        Math.cos(ang) * 0.48 * dir
+      );
+      baseplateGroup.add(bolt);
+    }
+  }
+
+  // Two side carrying handles welded to baseplate
+  for (const side of [-1, 1]) {
+    const handleCurve = new THREE.CatmullRomCurve3([
+      new THREE.Vector3(side * 0.56, 0.08, -0.14),
+      new THREE.Vector3(side * 0.66, 0.11, -0.10),
+      new THREE.Vector3(side * 0.66, 0.11, 0.10),
+      new THREE.Vector3(side * 0.56, 0.08, 0.14),
+    ]);
+    const handle = new THREE.Mesh(
+      new THREE.TubeGeometry(handleCurve, 12, 0.013, 8, false),
+      gunmetalSteelMat
+    );
+    handle.castShadow = true;
+    baseplateGroup.add(handle);
+  }
+
+  // Central ball socket cup with locking clamp ring
+  const socketCup = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.165, 0.225, 0.16, 20),
+    gunmetalSteelMat
+  );
+  socketCup.position.y = 0.145;
   socketCup.castShadow = true;
   baseplateGroup.add(socketCup);
+
+  const socketFlange = new THREE.Mesh(
+    new THREE.TorusGeometry(0.155, 0.018, 8, 24),
+    brassDialMat
+  );
+  socketFlange.rotation.x = Math.PI / 2;
+  socketFlange.position.y = 0.215;
+  baseplateGroup.add(socketFlange);
   root.add(baseplateGroup);
 
   // 2. Turntable (rotates with Azimuth around Y)
   const turntable = new THREE.Group();
-  turntable.position.set(0, 0, 0);
   root.add(turntable);
 
   // 3. Barrel Pivot at ball-socket center (y = 0.18)
@@ -109,178 +208,275 @@ export function create120mmMortarRig(metalBump: THREE.CanvasTexture): MortarRig 
   barrelPivot.position.set(0, 0.18, 0);
   turntable.add(barrelPivot);
 
-  // Recoil group moves along local barrel axis (+Y in barrel space before tilting, or let's build barrel along -Z/+Y!)
-  // Let's build the barrel along +Y in barrelPivot local space, and then pitch barrelPivot.rotation.x = -(Math.PI/2 - elevationRad)
-  // Wait: Check Three.js right-hand rotation around +X:
-  // If barrel initially points straight UP (+Y: (0, 1, 0)):
-  // Rotating around +X by angle phi: y' = y*cos(phi) - z*sin(phi), z' = y*sin(phi) + z*cos(phi).
-  // For phi < 0 (negative rotation.x), z' = sin(phi) < 0 -> tilts toward -Z (North)!
-  // Specifically, if elevation from horizon is E (e.g. 45°..85°), angle from +Y toward -Z is (PI/2 - E).
-  // So rotation.x = -(Math.PI / 2 - elevationRad)!
-  // Let's verify: E = 90° (PI/2) -> rotation.x = 0 -> points straight up (+Y).
-  // E = 45° (PI/4) -> rotation.x = -PI/4 -> points forward (-Z) and up (+Y) at 45°!
-  // E = 0° -> rotation.x = -PI/2 -> points straight North (-Z)!
-  // That is super clean and unambiguous!
-
   const barrelRecoilGroup = new THREE.Group();
   barrelPivot.add(barrelRecoilGroup);
 
-  // 4. Breech cap & ball stud
+  // 4. Breech ball stud, firing mechanism housing & safety lever
   const breechBall = new THREE.Mesh(
-    new THREE.SphereGeometry(0.095, 16, 12),
+    new THREE.SphereGeometry(0.098, 20, 14),
     gunmetalSteelMat
   );
-  breechBall.position.y = 0;
   barrelRecoilGroup.add(breechBall);
 
   const breechCap = new THREE.Mesh(
-    new THREE.CylinderGeometry(0.092, 0.088, 0.22, 20),
+    new THREE.CylinderGeometry(0.094, 0.088, 0.24, 24),
     gunmetalSteelMat
   );
   breechCap.position.y = 0.14;
   breechCap.castShadow = true;
   barrelRecoilGroup.add(breechCap);
 
-  // 5. Main 120mm Mortar Tube (1.76m length, stepped LatheGeometry profile)
+  // 5. Main 120mm Mortar Tube (1.80m length, high-precision stepped LatheGeometry)
   const barrelProfile = [
     new THREE.Vector2(0.0, 0.22),
-    new THREE.Vector2(0.09, 0.22),
-    new THREE.Vector2(0.09, 0.52),
-    new THREE.Vector2(0.078, 0.56),
-    new THREE.Vector2(0.078, 1.58),
-    new THREE.Vector2(0.088, 1.62), // reinforced muzzle collar
-    new THREE.Vector2(0.088, 1.78),
-    new THREE.Vector2(0.062, 1.78), // bore rim
-    new THREE.Vector2(0.06, 0.4), // inner bore wall
+    new THREE.Vector2(0.092, 0.22),
+    new THREE.Vector2(0.092, 0.54),
+    new THREE.Vector2(0.080, 0.58),
+    new THREE.Vector2(0.079, 1.56),
+    new THREE.Vector2(0.090, 1.60), // reinforced muzzle swell
+    new THREE.Vector2(0.091, 1.76),
+    new THREE.Vector2(0.098, 1.78), // muzzle anti-double-load safety lip
+    new THREE.Vector2(0.098, 1.805),
+    new THREE.Vector2(0.066, 1.805), // chamfered bore crown
+    new THREE.Vector2(0.060, 1.78),
+    new THREE.Vector2(0.060, 0.40), // deep bore interior
   ];
-  const barrelGeo = new THREE.LatheGeometry(barrelProfile, 24);
+  const barrelGeo = new THREE.LatheGeometry(barrelProfile, 32);
   const barrelMesh = new THREE.Mesh(barrelGeo, oliveArmorMat);
   barrelMesh.castShadow = true;
   barrelMesh.receiveShadow = true;
   barrelRecoilGroup.add(barrelMesh);
 
-  // Cooling fins / reinforcing rings near breech
-  for (let i = 0; i < 4; i++) {
+  // Dark inner bore throat liner for crisp muzzle depth
+  const boreLiner = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.0605, 0.0605, 0.55, 24, 1, true),
+    darkBoreMat
+  );
+  boreLiner.position.y = 1.52;
+  barrelRecoilGroup.add(boreLiner);
+
+  // Machined cooling fins / reinforcing rings near breech
+  for (let i = 0; i < 5; i++) {
     const ring = new THREE.Mesh(
-      new THREE.TorusGeometry(0.086, 0.008, 8, 24),
+      new THREE.TorusGeometry(0.090, 0.0085, 8, 28),
       gunmetalSteelMat
     );
     ring.rotation.x = Math.PI / 2;
-    ring.position.y = 0.34 + i * 0.06;
+    ring.position.y = 0.32 + i * 0.052;
     barrelRecoilGroup.add(ring);
   }
 
-  // Clamp collar where shock absorbers & bipod attach (~1.05m up barrel)
+  // White/amber alignment witness stripe along top-rear of barrel
+  const witnessLine = new THREE.Mesh(
+    new THREE.BoxGeometry(0.010, 0.85, 0.008),
+    new THREE.MeshStandardMaterial({ color: 0xe8e2ce, roughness: 0.45 })
+  );
+  witnessLine.position.set(0, 1.15, 0.079);
+  barrelRecoilGroup.add(witnessLine);
+
+  // Heavy Split Clamp Collar (Обойма) at y = 1.05m
   const collar = new THREE.Mesh(
-    new THREE.CylinderGeometry(0.105, 0.105, 0.18, 20),
+    new THREE.CylinderGeometry(0.106, 0.106, 0.20, 24),
     gunmetalSteelMat
   );
   collar.position.y = 1.05;
   collar.castShadow = true;
   barrelRecoilGroup.add(collar);
 
-  // Dual Hydraulic Shock Absorbers flanking the barrel collar
-  for (const side of [-1, 1]) {
-    const cyl = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.028, 0.028, 0.36, 12),
+  for (const cy of [0.97, 1.13]) {
+    const band = new THREE.Mesh(
+      new THREE.TorusGeometry(0.106, 0.011, 8, 24),
       oliveArmorMat
     );
-    cyl.position.set(side * 0.12, 0.96, 0.04);
+    band.rotation.x = Math.PI / 2;
+    band.position.y = cy;
+    barrelRecoilGroup.add(band);
+  }
+
+  // Dual Hydraulic Shock Absorbers flanking the barrel collar with rubber gaiter boots
+  for (const side of [-1, 1]) {
+    const cyl = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.030, 0.030, 0.38, 16),
+      oliveArmorMat
+    );
+    cyl.position.set(side * 0.125, 0.96, 0.04);
     cyl.castShadow = true;
     barrelRecoilGroup.add(cyl);
 
+    const endCap = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.034, 0.034, 0.025, 16),
+      brassDialMat
+    );
+    endCap.position.set(side * 0.125, 1.15, 0.04);
+    barrelRecoilGroup.add(endCap);
+
     const piston = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.016, 0.016, 0.24, 10),
+      new THREE.CylinderGeometry(0.017, 0.017, 0.26, 14),
       chromePistonMat
     );
-    piston.position.set(side * 0.12, 1.18, 0.04);
+    piston.position.set(side * 0.125, 1.24, 0.04);
     barrelRecoilGroup.add(piston);
+
+    const trunnionBlock = new THREE.Mesh(
+      new THREE.BoxGeometry(0.065, 0.07, 0.09),
+      gunmetalSteelMat
+    );
+    trunnionBlock.position.set(side * 0.095, 1.05, 0.02);
+    barrelRecoilGroup.add(trunnionBlock);
   }
 
   // Muzzle helper point for shell spawn & muzzle flash
   const muzzlePoint = new THREE.Object3D();
-  muzzlePoint.position.set(0, 1.82, 0);
+  muzzlePoint.position.set(0, 1.84, 0);
   barrelRecoilGroup.add(muzzlePoint);
 
-  // 6. MPM-44M Panoramic Optical Mortar Sight mounted on left of collar
+  // 6. Precision MPM-44M Panoramic Optical Mortar Sight (mounted left of collar)
   const sightHousing = new THREE.Group();
-  sightHousing.position.set(-0.18, 1.08, -0.02);
+  sightHousing.position.set(-0.185, 1.08, -0.02);
   barrelPivot.add(sightHousing);
 
   const sightBracket = new THREE.Mesh(
-    new THREE.BoxGeometry(0.11, 0.05, 0.06),
+    new THREE.BoxGeometry(0.12, 0.055, 0.065),
     gunmetalSteelMat
   );
-  sightBracket.position.set(0.05, 0, 0);
+  sightBracket.position.set(0.052, 0, 0);
+  sightBracket.castShadow = true;
   sightHousing.add(sightBracket);
 
+  // Dovetail locking lever
+  const lockLever = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.008, 0.008, 0.055, 8),
+    brassDialMat
+  );
+  lockLever.position.set(0.06, 0.045, 0.028);
+  lockLever.rotation.z = 0.4;
+  sightHousing.add(lockLever);
+
   const sightBody = new THREE.Mesh(
-    new THREE.CylinderGeometry(0.034, 0.04, 0.15, 16),
+    new THREE.CylinderGeometry(0.036, 0.042, 0.155, 20),
     oliveArmorMat
   );
   sightBody.position.set(-0.02, 0.055, 0);
+  sightBody.castShadow = true;
   sightHousing.add(sightBody);
 
+  // Engraved elevation mil-scale drum
   const elevationDrum = new THREE.Mesh(
-    new THREE.CylinderGeometry(0.028, 0.028, 0.032, 16),
-    brassDialMat
+    new THREE.CylinderGeometry(0.031, 0.031, 0.038, 24),
+    sightScaleMat
   );
   elevationDrum.rotation.z = Math.PI / 2;
-  elevationDrum.position.set(-0.068, 0.03, 0);
+  elevationDrum.position.set(-0.074, 0.032, 0);
   sightHousing.add(elevationDrum);
 
-  // Fixed gunner eyepiece on lower rear of sight body
+  const elevKnob = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.022, 0.024, 0.022, 16),
+    brassDialMat
+  );
+  elevKnob.rotation.z = Math.PI / 2;
+  elevKnob.position.set(-0.102, 0.032, 0);
+  sightHousing.add(elevKnob);
+
+  // Longitudinal & cross spirit level vials (зелені рівні)
+  for (const [vx, vy, vz, ry] of [
+    [-0.02, 0.095, 0.046, 0],
+    [0.022, 0.055, 0.042, Math.PI / 2],
+  ] as [number, number, number, number][]) {
+    const vialHousing = new THREE.Mesh(
+      new THREE.BoxGeometry(0.042, 0.015, 0.015),
+      gunmetalSteelMat
+    );
+    vialHousing.position.set(vx, vy, vz);
+    vialHousing.rotation.y = ry;
+    sightHousing.add(vialHousing);
+
+    const vialTube = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.0055, 0.0055, 0.034, 10),
+      spiritLevelMat
+    );
+    vialTube.rotation.z = Math.PI / 2;
+    vialTube.rotation.y = ry;
+    vialTube.position.set(vx, vy + 0.003, vz);
+    sightHousing.add(vialTube);
+  }
+
+  // Gunner eyepiece tube + rubber eyecup bellows
   const eyepieceTube = new THREE.Mesh(
-    new THREE.CylinderGeometry(0.015, 0.018, 0.048, 12),
+    new THREE.CylinderGeometry(0.015, 0.019, 0.052, 16),
     gunmetalSteelMat
   );
   eyepieceTube.rotation.x = Math.PI / 2;
-  eyepieceTube.position.set(-0.02, 0.035, 0.042);
+  eyepieceTube.position.set(-0.02, 0.035, 0.045);
   sightHousing.add(eyepieceTube);
 
-  // Rotating MPM-44M Panoramic Objective Head (rotates horizontally by goniometerMils relative to barrel)
+  const rubberEyecup = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.021, 0.016, 0.028, 16),
+    rubberMat
+  );
+  rubberEyecup.rotation.x = Math.PI / 2;
+  rubberEyecup.position.set(-0.02, 0.035, 0.08);
+  sightHousing.add(rubberEyecup);
+
+  // Rotating MPM-44M Panoramic Objective Head
   const sightPanoramaHead = new THREE.Group();
-  sightPanoramaHead.position.set(-0.02, 0.145, 0);
+  sightPanoramaHead.position.set(-0.02, 0.148, 0);
   sightHousing.add(sightPanoramaHead);
 
+  // Graduated goniometer azimuth scale ring
   const goniometerRing = new THREE.Mesh(
-    new THREE.CylinderGeometry(0.039, 0.039, 0.022, 18),
-    brassDialMat
+    new THREE.CylinderGeometry(0.042, 0.042, 0.026, 24),
+    sightScaleMat
   );
-  goniometerRing.position.set(0, -0.005, 0);
+  goniometerRing.position.set(0, -0.004, 0);
   sightPanoramaHead.add(goniometerRing);
 
+  const goniometerBevel = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.040, 0.043, 0.008, 24),
+    brassDialMat
+  );
+  goniometerBevel.position.set(0, 0.011, 0);
+  sightPanoramaHead.add(goniometerBevel);
+
   const panoramaTurret = new THREE.Mesh(
-    new THREE.BoxGeometry(0.054, 0.052, 0.058),
+    new THREE.BoxGeometry(0.056, 0.054, 0.060),
     oliveArmorMat
   );
-  panoramaTurret.position.set(0, 0.028, 0);
+  panoramaTurret.position.set(0, 0.034, 0);
   panoramaTurret.castShadow = true;
   sightPanoramaHead.add(panoramaTurret);
 
-  // Forward-pointing objective barrel & optical glass along -Z in sightPanoramaHead local space
+  // Knurled azimuth fine-adjustment micrometer knob on side of panoramic head
+  const gonKnob = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.014, 0.014, 0.024, 14),
+    brassDialMat
+  );
+  gonKnob.rotation.z = Math.PI / 2;
+  gonKnob.position.set(0.038, 0.022, 0);
+  sightPanoramaHead.add(gonKnob);
+
+  // Forward-pointing objective hood & AR-coated optical lens (-Z in head space)
   const objectiveHood = new THREE.Mesh(
-    new THREE.CylinderGeometry(0.023, 0.026, 0.06, 14),
+    new THREE.CylinderGeometry(0.024, 0.027, 0.064, 18),
     gunmetalSteelMat
   );
   objectiveHood.rotation.x = Math.PI / 2;
-  objectiveHood.position.set(0, 0.03, -0.044);
+  objectiveHood.position.set(0, 0.035, -0.046);
   sightPanoramaHead.add(objectiveHood);
 
   const sightLens = new THREE.Mesh(
-    new THREE.CylinderGeometry(0.018, 0.018, 0.012, 14),
+    new THREE.CylinderGeometry(0.019, 0.019, 0.012, 18),
     opticGlassMat
   );
   sightLens.rotation.x = Math.PI / 2;
-  sightLens.position.set(0, 0.03, -0.072);
+  sightLens.position.set(0, 0.035, -0.075);
   sightPanoramaHead.add(sightLens);
 
-  // Brass collimator aiming rib on top of panoramic head showing objective look direction
+  // Collimator open-sight rib with glowing amber index tip
   const visorIndex = new THREE.Mesh(
-    new THREE.BoxGeometry(0.009, 0.011, 0.046),
+    new THREE.BoxGeometry(0.010, 0.012, 0.048),
     brassDialMat
   );
-  visorIndex.position.set(0, 0.058, -0.016);
+  visorIndex.position.set(0, 0.065, -0.014);
   sightPanoramaHead.add(visorIndex);
 
   // 7. Articulated Bipod Assembly (Двонога-лафет) planted forward (-Z) on ground
@@ -288,61 +484,91 @@ export function create120mmMortarRig(metalBump: THREE.CanvasTexture): MortarRig 
   turntable.add(bipodGroup);
 
   const elevatingGearTube = new THREE.Mesh(
-    new THREE.CylinderGeometry(0.035, 0.042, 0.72, 12),
+    new THREE.CylinderGeometry(0.036, 0.044, 0.72, 16),
     gunmetalSteelMat
   );
-  elevatingGearTube.position.set(0, 0.72, -0.58);
-  elevatingGearTube.rotation.x = 0.18;
+  elevatingGearTube.position.set(0, 0.68, -0.58);
+  elevatingGearTube.rotation.x = 0.22;
   elevatingGearTube.castShadow = true;
   bipodGroup.add(elevatingGearTube);
 
   const elevScrew = new THREE.Mesh(
-    new THREE.CylinderGeometry(0.018, 0.018, 0.36, 10),
+    new THREE.CylinderGeometry(0.019, 0.019, 0.42, 14),
     chromePistonMat
   );
-  elevScrew.position.set(0, 1.05, -0.51);
-  elevScrew.rotation.x = 0.18;
+  elevScrew.position.set(0, 1.02, -0.49);
+  elevScrew.rotation.x = 0.22;
   bipodGroup.add(elevScrew);
 
-  // Traversing handwheel & cross-beam
+  // Elevating handwheel at top of gear housing
+  const elevWheel = new THREE.Mesh(
+    new THREE.TorusGeometry(0.056, 0.009, 8, 20),
+    brassDialMat
+  );
+  elevWheel.rotation.y = Math.PI / 2;
+  elevWheel.position.set(-0.08, 0.90, -0.52);
+  bipodGroup.add(elevWheel);
+
+  // Traversing cross-beam & screw sleeve
   const crossBeam = new THREE.Mesh(
-    new THREE.CylinderGeometry(0.026, 0.026, 0.44, 12),
+    new THREE.CylinderGeometry(0.028, 0.028, 0.48, 16),
     oliveArmorMat
   );
   crossBeam.rotation.z = Math.PI / 2;
   crossBeam.position.set(0, 1.08, -0.44);
+  crossBeam.castShadow = true;
   bipodGroup.add(crossBeam);
 
+  // Spoked brass traversing handwheel
+  const handwheelGroup = new THREE.Group();
+  handwheelGroup.position.set(0.255, 1.08, -0.44);
   const handwheel = new THREE.Mesh(
-    new THREE.TorusGeometry(0.065, 0.01, 8, 16),
+    new THREE.TorusGeometry(0.068, 0.010, 8, 22),
     brassDialMat
   );
   handwheel.rotation.y = Math.PI / 2;
-  handwheel.position.set(0.24, 1.08, -0.44);
-  bipodGroup.add(handwheel);
+  handwheelGroup.add(handwheel);
 
-  // Two splayed bipod legs with spiked feet touching ground (y = 0)
+  for (let sp = 0; sp < 3; sp++) {
+    const spoke = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.006, 0.006, 0.13, 6),
+      gunmetalSteelMat
+    );
+    spoke.rotation.x = (sp * Math.PI) / 3;
+    handwheelGroup.add(spoke);
+  }
+  bipodGroup.add(handwheelGroup);
+
+  // Two splayed bipod legs with spiked steel feet seated flush at y = 0
   for (const side of [-1, 1]) {
     const legCurve = new THREE.CatmullRomCurve3([
       new THREE.Vector3(0, 0.88, -0.56),
       new THREE.Vector3(side * 0.28, 0.46, -0.68),
-      new THREE.Vector3(side * 0.52, 0.03, -0.82),
+      new THREE.Vector3(side * 0.54, 0.03, -0.84),
     ]);
-    const legGeo = new THREE.TubeGeometry(legCurve, 10, 0.026, 8, false);
+    const legGeo = new THREE.TubeGeometry(legCurve, 14, 0.027, 10, false);
     const legMesh = new THREE.Mesh(legGeo, oliveArmorMat);
     legMesh.castShadow = true;
     bipodGroup.add(legMesh);
 
-    const footPad = new THREE.Mesh(
-      new THREE.BoxGeometry(0.11, 0.04, 0.14),
+    const ankleCollar = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.036, 0.036, 0.07, 12),
       gunmetalSteelMat
     );
-    footPad.position.set(side * 0.52, 0.02, -0.82);
+    ankleCollar.position.set(side * 0.54, 0.055, -0.84);
+    bipodGroup.add(ankleCollar);
+
+    const footPad = new THREE.Mesh(
+      new THREE.BoxGeometry(0.13, 0.04, 0.16),
+      gunmetalSteelMat
+    );
+    footPad.position.set(side * 0.54, 0.02, -0.84);
     footPad.castShadow = true;
+    footPad.receiveShadow = true;
     bipodGroup.add(footPad);
   }
 
-  // Articulation updater
+  // Articulation updater with collar-coupled bipod alignment
   const updatePose = (
     elevationRad: number,
     azimuthRad: number,
@@ -350,17 +576,21 @@ export function create120mmMortarRig(metalBump: THREE.CanvasTexture): MortarRig 
     goniometerRad = Math.PI
   ) => {
     turntable.rotation.y = -azimuthRad;
-    barrelPivot.rotation.x = -(Math.PI / 2 - elevationRad);
+    const tiltFromVertical = Math.PI / 2 - elevationRad;
+    barrelPivot.rotation.x = -tiltFromVertical;
     barrelRecoilGroup.position.y = -recoilMeters;
     // Keep sight housing upright vertically relative to world horizon
-    sightHousing.rotation.x = Math.PI / 2 - elevationRad;
-    // MPM-44M goniometer: 30-00 (PI rad) points opposite the barrel (+Z),
-    // 00-00 points forward along barrel (-Z), and increasing goniometer turns CCW
-    // (30-00 -> 45-00 turns CCW toward +X right; 30-00 -> 15-00 turns CW toward -X left).
+    sightHousing.rotation.x = tiltFromVertical;
+    // MPM-44M goniometer rotation
     sightPanoramaHead.rotation.y = goniometerRad;
-    // Subtle bipod pitch follow to stay aligned with collar height
-    const pitchDelta = (elevationRad - THREE.MathUtils.degToRad(60)) * 0.22;
-    bipodGroup.position.z = pitchDelta * 0.35;
+    // Track barrel collar world position in turntable space (collar at local y=1.05)
+    const collarZ = -1.05 * Math.sin(tiltFromVertical);
+    const collarY = 0.18 + 1.05 * Math.cos(tiltFromVertical);
+    crossBeam.position.set(0, collarY, collarZ + 0.02);
+    handwheelGroup.position.set(0.255, collarY, collarZ + 0.02);
+    elevScrew.position.set(0, collarY - 0.06, collarZ - 0.04);
+    const pitchDelta = (elevationRad - THREE.MathUtils.degToRad(60)) * 0.25;
+    bipodGroup.position.z = pitchDelta * 0.22;
   };
 
   // Initialize default pose (60° elevation, North, 30-00 opposite barrel)

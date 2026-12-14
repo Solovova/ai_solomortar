@@ -127,6 +127,18 @@ export const CalculatorConsole: React.FC<CalculatorConsoleProps> = ({
     setAimPointInput(formatMils(orientation.aimPointAngleMils));
   }, [orientation.aimPointAngleMils]);
 
+  React.useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const tag = (e.target as HTMLElement | null)?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+      if (e.key === 'h' || e.key === 'H' || e.key === 'р' || e.key === 'Р') {
+        setCollapsed((c) => !c);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, []);
+
   // Observer fire correction inputs (+ = Вправо / Більше, - = Вліво / Менше)
   const [corrLateral, setCorrLateral] = useState<number>(0);
   const [corrRange, setCorrRange] = useState<number>(0);
@@ -273,7 +285,8 @@ export const CalculatorConsole: React.FC<CalculatorConsoleProps> = ({
           type="button"
           onClick={() => setCollapsed((c) => !c)}
           aria-expanded={!collapsed}
-          className="flex items-center gap-1.5 px-3 py-1 rounded bg-[#191e1c] hover:bg-[#212825] border border-white/15 text-xs font-medium text-[#eef2ee]"
+          title="Згорнути або розгорнути пульт (клавіша H)"
+          className="flex items-center gap-1.5 px-3 py-1 rounded bg-[#171c1a] hover:bg-[#202724] border border-white/15 text-xs font-medium text-[#eef2ee] transition-colors cursor-pointer"
         >
           {collapsed ? (
             <>
@@ -289,7 +302,7 @@ export const CalculatorConsole: React.FC<CalculatorConsoleProps> = ({
         </button>
 
         {/* Camera Presets */}
-        <div className="hidden sm:flex items-center gap-1 bg-[#191e1c] p-0.5 rounded border border-white/15">
+        <div className="hidden sm:flex items-center gap-1 bg-[#171c1a] p-0.5 rounded border border-white/15">
           {(
             [
               ['firing_pos', 'Позиція'],
@@ -302,10 +315,10 @@ export const CalculatorConsole: React.FC<CalculatorConsoleProps> = ({
               key={id}
               type="button"
               onClick={() => onCameraPresetChange(id)}
-              className={`px-2.5 py-1 text-[11px] font-medium rounded whitespace-nowrap transition-colors ${
+              className={`px-2.5 py-1 text-[11px] font-medium rounded whitespace-nowrap transition-colors cursor-pointer ${
                 cameraPreset === id
-                  ? 'bg-[#2a332e] text-[#d99b26]'
-                  : 'text-[#a1aba2] hover:text-[#eef2ee]'
+                  ? 'bg-[#28312c] text-[#d99b26]'
+                  : 'text-[#9ea89f] hover:text-[#eef2ee]'
               }`}
             >
               {label}
@@ -315,9 +328,9 @@ export const CalculatorConsole: React.FC<CalculatorConsoleProps> = ({
       </div>
 
       {!collapsed && (
-        <div className="rounded bg-[#191e1c] border border-white/15 shadow-2xl overflow-hidden">
+        <div className="rounded bg-[#171c1a] border border-white/15 shadow-2xl overflow-hidden">
           {/* Navigation Tabs + Primary Fire Strip */}
-          <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 bg-[#151917] border-b border-white/10">
+          <div className="flex items-center justify-between gap-2 px-3 py-2 bg-[#141816] border-b border-white/10">
             <div className="flex items-center gap-1 overflow-x-auto" role="tablist">
               {(
                 [
@@ -333,7 +346,7 @@ export const CalculatorConsole: React.FC<CalculatorConsoleProps> = ({
                   role="tab"
                   aria-selected={activeTab === tabId}
                   onClick={() => setActiveTab(tabId)}
-                  className={`flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded whitespace-nowrap transition-colors ${
+                  className={`flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded whitespace-nowrap transition-colors cursor-pointer ${
                     activeTab === tabId
                       ? 'bg-[#2a332e] text-[#d99b26]'
                       : 'text-[#a1aba2] hover:text-[#eef2ee]'
@@ -352,9 +365,8 @@ export const CalculatorConsole: React.FC<CalculatorConsoleProps> = ({
 
             <div className="flex items-center gap-2 shrink-0">
               {flightState.active && (
-                <span className="text-xs font-mono-tabular text-[#d99b26] whitespace-nowrap">
-                  Політ {flightState.elapsed.toFixed(1)}/{flightState.total.toFixed(1)}с · H{' '}
-                  {flightState.altM}м
+                <span className="text-[11px] font-mono-tabular text-[#d99b26] whitespace-nowrap">
+                  {flightState.elapsed.toFixed(1)}/{flightState.total.toFixed(1)}с · {flightState.altM}м
                 </span>
               )}
 
@@ -363,7 +375,7 @@ export const CalculatorConsole: React.FC<CalculatorConsoleProps> = ({
                 data-testid="fire-button"
                 disabled={flightState.active}
                 onClick={onFire}
-                className="flex items-center gap-1.5 px-4 py-1.5 rounded bg-[#dc4a38] hover:bg-[#e85644] disabled:opacity-45 disabled:cursor-not-allowed text-white text-xs font-bold tracking-wide whitespace-nowrap transition-colors"
+                className="flex items-center gap-1.5 px-4 py-1.5 rounded bg-[#dc4a38] hover:bg-[#e85644] disabled:opacity-45 disabled:cursor-not-allowed text-white text-xs font-bold tracking-wide whitespace-nowrap transition-colors cursor-pointer"
               >
                 <Flame className="w-3.5 h-3.5" />
                 <span>{flightState.active ? 'У ПОЛЬОТІ...' : 'ВОГОНЬ'}</span>
@@ -407,19 +419,51 @@ export const CalculatorConsole: React.FC<CalculatorConsoleProps> = ({
                 {/* Elevation & Goniometer Controls */}
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                   {/* Elevation (Приціл: 10-00 = 45°, 09-00 = 51°, 03-33 = 85°) */}
-                  <div className="p-2.5 rounded bg-[#151917] border border-white/10">
-                    <div className="flex items-center justify-between mb-1.5">
-                      <label
-                        htmlFor="elev-slider"
-                        className="text-xs font-medium text-[#a1aba2]"
-                      >
-                        Приціл (1000 = 45° · 900 = 51°)
-                      </label>
+                  <div className="p-2.5 rounded bg-[#131715] border border-white/10">
+                    <div className="flex items-center justify-between gap-2 mb-1.5">
+                      <div className="flex items-center gap-2.5">
+                        {/* Live Elevation Quadrant Arc */}
+                        <svg width="36" height="36" viewBox="0 0 36 36" aria-hidden="true" className="shrink-0">
+                          <path
+                            d="M 6 30 L 30 30 M 6 30 L 6 6"
+                            stroke="#4f5b54"
+                            strokeWidth="1.2"
+                          />
+                          <path
+                            d="M 22.9 13.1 A 24 24 0 0 0 8.1 6.1"
+                            fill="none"
+                            stroke="#5ea86b"
+                            strokeOpacity="0.45"
+                            strokeWidth="1.4"
+                            strokeDasharray="2 2"
+                          />
+                          {(() => {
+                            const deg = sightElevToDeg(settings.elevationMils);
+                            const rad = (deg * Math.PI) / 180;
+                            const x2 = 6 + Math.cos(rad) * 23;
+                            const y2 = 30 - Math.sin(rad) * 23;
+                            return (
+                              <>
+                                <line x1="6" y1="30" x2={x2} y2={y2} stroke="#d99b26" strokeWidth="2.2" strokeLinecap="round" />
+                                <circle cx="6" cy="30" r="2.2" fill="#eef2ee" />
+                              </>
+                            );
+                          })()}
+                        </svg>
+                        <div>
+                          <label
+                            htmlFor="elev-slider"
+                            className="block text-xs font-medium text-[#9ea89f]"
+                          >
+                            Приціл (1000 = 45°)
+                          </label>
+                          <span className="font-mono-tabular text-[11px] text-[#9ea89f]">
+                            Кут {sightElevToDeg(settings.elevationMils).toFixed(1)}°
+                          </span>
+                        </div>
+                      </div>
                       <span className="font-mono-tabular text-base font-bold text-[#d99b26]">
-                        {formatSightElev(settings.elevationMils)} тис{' '}
-                        <span className="text-[11px] font-normal text-[#a1aba2]">
-                          ({sightElevToDeg(settings.elevationMils).toFixed(1)}°)
-                        </span>
+                        {formatSightElev(settings.elevationMils)} тис
                       </span>
                     </div>
                     <input
@@ -438,7 +482,7 @@ export const CalculatorConsole: React.FC<CalculatorConsoleProps> = ({
                           key={delta}
                           type="button"
                           onClick={() => updateElevation(settings.elevationMils + delta)}
-                          className="flex-1 py-1 text-[11px] font-mono-tabular rounded bg-[#212825] hover:bg-[#2a332e] text-[#eef2ee] border border-white/10"
+                          className="flex-1 py-1 text-[11px] font-mono-tabular rounded bg-[#202724] hover:bg-[#2a332e] text-[#eef2ee] border border-white/10 cursor-pointer"
                         >
                           {delta > 0 ? `+${delta}` : delta}
                         </button>
@@ -447,26 +491,72 @@ export const CalculatorConsole: React.FC<CalculatorConsoleProps> = ({
                   </div>
 
                   {/* Goniometer (Кутомір по ОТН) */}
-                  <div className="p-2.5 rounded bg-[#151917] border border-white/10">
-                    <div className="flex items-center justify-between mb-1">
-                      <label
-                        htmlFor="az-slider"
-                        className="text-xs font-medium text-[#a1aba2]"
-                      >
-                        Кутомір (по ОТН {formatMils(orientation.aimPointAngleMils)})
-                      </label>
-                      <span className="font-mono-tabular text-base font-bold text-[#eef2ee]">
-                        {formatMils(settings.goniometerMils)} тис
-                      </span>
-                    </div>
-                    <div className="text-[11px] font-mono-tabular text-[#a1aba2] mb-1 flex items-center justify-between">
-                      <span>
-                        ОН {formatMils(orientation.mainDirectionMils)} ·{' '}
-                        {formatDeflectionMils(currentDeflection)}
-                      </span>
-                      <span>
-                        α {formatMils(settings.azimuthMils)} ({milsToDeg(settings.azimuthMils).toFixed(1)}°)
-                      </span>
+                  <div className="p-2.5 rounded bg-[#131715] border border-white/10">
+                    <div className="flex items-center justify-between gap-2 mb-1.5">
+                      <div className="flex items-center gap-2.5">
+                        {/* Live Compass / Azimuth Dial */}
+                        <svg width="36" height="36" viewBox="0 0 36 36" aria-hidden="true" className="shrink-0">
+                          <circle cx="18" cy="18" r="15" fill="none" stroke="#4f5b54" strokeWidth="1.2" />
+                          <line x1="18" y1="2" x2="18" y2="5.5" stroke="#62d47c" strokeWidth="1.5" />
+                          {(() => {
+                            const ohRad = (milsToDeg(orientation.mainDirectionMils) * Math.PI) / 180;
+                            const othRad = (milsToDeg(actualOthAzimuthMils) * Math.PI) / 180;
+                            const azRad = (milsToDeg(settings.azimuthMils) * Math.PI) / 180;
+                            return (
+                              <>
+                                <line
+                                  x1="18"
+                                  y1="18"
+                                  x2={18 + Math.sin(ohRad) * 14}
+                                  y2={18 - Math.cos(ohRad) * 14}
+                                  stroke="#f59e0b"
+                                  strokeOpacity="0.6"
+                                  strokeWidth="1.3"
+                                  strokeDasharray="2 1.5"
+                                />
+                                <line
+                                  x1="18"
+                                  y1="18"
+                                  x2={18 + Math.sin(othRad) * 13}
+                                  y2={18 - Math.cos(othRad) * 13}
+                                  stroke="#38e2c4"
+                                  strokeOpacity="0.65"
+                                  strokeWidth="1.2"
+                                />
+                                <line
+                                  x1="18"
+                                  y1="18"
+                                  x2={18 + Math.sin(azRad) * 13.5}
+                                  y2={18 - Math.cos(azRad) * 13.5}
+                                  stroke="#eef2ee"
+                                  strokeWidth="2"
+                                  strokeLinecap="round"
+                                />
+                                <circle cx="18" cy="18" r="2" fill="#d99b26" />
+                              </>
+                            );
+                          })()}
+                        </svg>
+                        <div>
+                          <label
+                            htmlFor="az-slider"
+                            className="block text-xs font-medium text-[#9ea89f]"
+                          >
+                            Кутомір (ОТН {formatMils(orientation.aimPointAngleMils)})
+                          </label>
+                          <div className="text-[11px] font-mono-tabular text-[#9ea89f]">
+                            ОН {formatMils(orientation.mainDirectionMils)} · {formatDeflectionMils(currentDeflection)}
+                          </div>
+                        </div>
+                      </div>
+                      <div className="text-right">
+                        <span className="font-mono-tabular text-base font-bold text-[#eef2ee] block leading-tight">
+                          {formatMils(settings.goniometerMils)} тис
+                        </span>
+                        <span className="text-[10px] font-mono-tabular text-[#9ea89f]">
+                          α {formatMils(settings.azimuthMils)} ({milsToDeg(settings.azimuthMils).toFixed(0)}°)
+                        </span>
+                      </div>
                     </div>
                     <input
                       id="az-slider"
@@ -484,7 +574,7 @@ export const CalculatorConsole: React.FC<CalculatorConsoleProps> = ({
                           key={delta}
                           type="button"
                           onClick={() => updateGoniometer(settings.goniometerMils + delta)}
-                          className="flex-1 py-1 text-[11px] font-mono-tabular rounded bg-[#212825] hover:bg-[#2a332e] text-[#eef2ee] border border-white/10"
+                          className="flex-1 py-1 text-[11px] font-mono-tabular rounded bg-[#202724] hover:bg-[#2a332e] text-[#eef2ee] border border-white/10 cursor-pointer"
                         >
                           {delta > 0 ? `+${delta}` : delta}
                         </button>

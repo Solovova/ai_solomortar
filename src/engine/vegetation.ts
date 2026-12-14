@@ -19,9 +19,6 @@ function createRng(seedInit: number) {
   };
 }
 
-/**
- * Computes berm elevation outside the pit rim so grass & scrub hug the outer berm slope naturally.
- */
 function terrainOrBermOuterY(x: number, z: number): number {
   const gY = groundHeightAt(x, z);
   const r = Math.hypot(x, z);
@@ -40,7 +37,7 @@ function terrainOrBermOuterY(x: number, z: number): number {
  * Builds a 9-blade curved, tapered grass tuft geometry with dark-root to sunlit-tip vertex colors.
  */
 function buildGrassTuftGeometry(): THREE.BufferGeometry {
-  const blades = 9;
+  const blades = 14;
   const segments = 3;
   const positions: number[] = [];
   const normals: number[] = [];
@@ -52,16 +49,15 @@ function buildGrassTuftGeometry(): THREE.BufferGeometry {
 
   for (let b = 0; b < blades; b++) {
     const angle = (b / blades) * Math.PI * 2 + (rand() - 0.5) * 0.45;
-    const radialOffset = 0.04 + rand() * 0.16;
+    const radialOffset = 0.03 + rand() * 0.17;
     const ox = Math.cos(angle) * radialOffset;
     const oz = Math.sin(angle) * radialOffset;
-    const bladeH = 0.34 + rand() * 0.32;
-    const baseW = 0.048 + rand() * 0.022;
-    const lean = 0.1 + rand() * 0.18;
+    const bladeH = 0.30 + rand() * 0.28;
+    const baseW = 0.019 + rand() * 0.011;
+    const lean = 0.09 + rand() * 0.16;
 
     const dirX = Math.cos(angle);
     const dirZ = Math.sin(angle);
-    // Blade tangent perpendicular to lean
     const tanX = -dirZ;
     const tanZ = dirX;
 
@@ -73,14 +69,12 @@ function buildGrassTuftGeometry(): THREE.BufferGeometry {
       const cz = oz + dirZ * bend;
       const cy = t * bladeH;
 
-      // Root darker, tip brighter for baked ambient occlusion
-      const shade = 0.36 + 0.64 * Math.pow(t, 0.8);
-      const rCol = shade * 0.94;
-      const gCol = shade * 1.04;
-      const bCol = shade * 0.78;
+      const shade = 0.22 + 0.78 * Math.pow(t, 0.85);
+      const rCol = shade * 0.96;
+      const gCol = shade * 1.01;
+      const bCol = shade * 0.70;
 
       if (s === segments) {
-        // Pointed tip vertex
         positions.push(cx, cy, cz);
         normals.push(dirX * 0.25, 0.95, dirZ * 0.25);
         colors.push(rCol, gCol, bCol);
@@ -117,7 +111,7 @@ function buildGrassTuftGeometry(): THREE.BufferGeometry {
 }
 
 /**
- * Builds taller dry golden steppe stalks / wild meadow weeds.
+ * Builds taller dry golden steppe stalks / wild feather-grass plumes.
  */
 function buildDryStalkClusterGeometry(): THREE.BufferGeometry {
   const parts: THREE.BufferGeometry[] = [];
@@ -125,7 +119,7 @@ function buildDryStalkClusterGeometry(): THREE.BufferGeometry {
 
   for (let i = 0; i < 5; i++) {
     const angle = (i / 5) * Math.PI * 2 + rand() * 0.5;
-    const h = 0.48 + rand() * 0.36;
+    const h = 0.50 + rand() * 0.38;
     const lean = 0.08 + rand() * 0.14;
     const stalk = new THREE.CylinderGeometry(0.005, 0.012, h, 4);
     stalk.translate(0, h * 0.5, 0);
@@ -134,7 +128,7 @@ function buildDryStalkClusterGeometry(): THREE.BufferGeometry {
     stalk.translate(Math.cos(angle) * 0.04, 0, Math.sin(angle) * 0.04);
     parts.push(stalk);
 
-    const head = new THREE.ConeGeometry(0.018, 0.11, 5);
+    const head = new THREE.ConeGeometry(0.020, 0.12, 5);
     head.translate(0, h + 0.04, 0);
     head.rotateZ(lean * 1.15);
     head.rotateY(angle);
@@ -147,36 +141,55 @@ function buildDryStalkClusterGeometry(): THREE.BufferGeometry {
   return merged;
 }
 
-/**
- * Perturbs vertices deterministically to make organic foliage lobes and boulders.
- */
 function perturbGeometry(
   geo: THREE.BufferGeometry,
   amount: number,
   seedInit: number
 ): THREE.BufferGeometry {
-  const rand = createRng(seedInit);
   const pos = geo.attributes.position;
+  const p1 = (seedInit % 97) * 0.13;
+  const p2 = (seedInit % 53) * 0.21;
   for (let i = 0; i < pos.count; i++) {
     const x = pos.getX(i);
     const y = pos.getY(i);
     const z = pos.getZ(i);
-    const n = 1 + (rand() - 0.5) * amount;
-    pos.setXYZ(i, x * n, y * (1 + (rand() - 0.5) * amount * 0.7), z * n);
+    // Deterministic multi-octave spatial displacement for organic silhouettes without seam splitting
+    const waveA = Math.sin(x * 3.8 + y * 3.1 + p1) * Math.cos(z * 3.4 - p2);
+    const waveB = Math.sin(z * 7.3 - x * 5.7 + p2) * Math.cos(y * 6.1 + p1);
+    const waveC = Math.sin(x * 13.1 + z * 11.7 - y * 9.3 + p1);
+    const radialScale = 1 + (waveA * 0.56 + waveB * 0.30 + waveC * 0.14) * amount;
+    const vertScale = 1 + (Math.sin(y * 4.5 + x * 2.9 + p1) * 0.7 + waveC * 0.3) * amount * 0.42;
+    pos.setXYZ(i, x * radialScale, y * vertScale, z * radialScale);
   }
   geo.computeVertexNormals();
   return geo;
 }
 
+function addCanopyAmbientOcclusion(geo: THREE.BufferGeometry): THREE.BufferGeometry {
+  geo.computeBoundingBox();
+  const box = geo.boundingBox!;
+  const pos = geo.attributes.position;
+  const norm = geo.attributes.normal;
+  const spanY = Math.max(0.1, box.max.y - box.min.y);
+  const colors = new Float32Array(pos.count * 3);
+  for (let i = 0; i < pos.count; i++) {
+    const tY = THREE.MathUtils.clamp((pos.getY(i) - box.min.y) / spanY, 0, 1);
+    const upFacing = THREE.MathUtils.clamp(norm.getY(i) * 0.5 + 0.5, 0, 1);
+    const ao = 0.48 + tY * 0.42 + upFacing * 0.16;
+    colors[i * 3] = ao;
+    colors[i * 3 + 1] = ao * 1.01;
+    colors[i * 3 + 2] = ao * 0.96;
+  }
+  geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+  return geo;
+}
+
 function buildPineTrunkGeometry(): THREE.BufferGeometry {
   const parts: THREE.BufferGeometry[] = [];
-
-  // Tapered main trunk with subtle flare
   const main = new THREE.CylinderGeometry(0.11, 0.32, 6.2, 8);
   main.translate(0, 3.1, 0);
   parts.push(main);
 
-  // 3 upper diverging branches
   const branchSpecs = [
     { y: 3.6, rx: 0.55, ry: 0.4, len: 1.5 },
     { y: 4.3, rx: 0.62, ry: 2.5, len: 1.35 },
@@ -205,24 +218,22 @@ function buildPineCrownGeometry(): THREE.BufferGeometry {
     { x: 0.0, y: 7.35, z: 0.0, rx: 0.88, ry: 0.88, rz: 0.88, seed: 404 },
   ];
   for (const t of tiers) {
-    const lobe = perturbGeometry(new THREE.IcosahedronGeometry(1, 2), 0.18, t.seed);
+    const lobe = perturbGeometry(new THREE.SphereGeometry(1, 20, 14), 0.22, t.seed);
     lobe.scale(t.rx, t.ry, t.rz);
     lobe.translate(t.x, t.y, t.z);
     parts.push(lobe);
   }
-  const merged = mergeGeometries(parts, false);
+  const merged = addCanopyAmbientOcclusion(mergeGeometries(parts, false));
   parts.forEach((p) => p.dispose());
   return merged;
 }
 
 function buildOakTrunkGeometry(): THREE.BufferGeometry {
   const parts: THREE.BufferGeometry[] = [];
-
   const lower = new THREE.CylinderGeometry(0.24, 0.42, 2.7, 8);
   lower.translate(0, 1.35, 0);
   parts.push(lower);
 
-  // Forked limbs
   const limbs = [
     { rx: 0.48, ry: 0.3, len: 2.3, y: 2.35 },
     { rx: 0.56, ry: 2.1, len: 2.15, y: 2.4 },
@@ -253,12 +264,12 @@ function buildOakCrownGeometry(): THREE.BufferGeometry {
     { x: 0.45, y: 5.7, z: -0.4, rx: 1.45, ry: 1.25, rz: 1.45, seed: 555 },
   ];
   for (const l of lobes) {
-    const geo = perturbGeometry(new THREE.IcosahedronGeometry(1, 2), 0.16, l.seed);
+    const geo = perturbGeometry(new THREE.SphereGeometry(1, 20, 14), 0.20, l.seed);
     geo.scale(l.rx, l.ry, l.rz);
     geo.translate(l.x, l.y, l.z);
     parts.push(geo);
   }
-  const merged = mergeGeometries(parts, false);
+  const merged = addCanopyAmbientOcclusion(mergeGeometries(parts, false));
   parts.forEach((p) => p.dispose());
   return merged;
 }
@@ -272,12 +283,12 @@ function buildBushGeometry(): THREE.BufferGeometry {
     { x: -0.15, y: 0.66, z: 0.25, rx: 0.5, ry: 0.42, rz: 0.48, s: 604 },
   ];
   for (const sp of specs) {
-    const g = perturbGeometry(new THREE.IcosahedronGeometry(1, 2), 0.2, sp.s);
+    const g = perturbGeometry(new THREE.SphereGeometry(1, 12, 8), 0.16, sp.s);
     g.scale(sp.rx, sp.ry, sp.rz);
     g.translate(sp.x, sp.y, sp.z);
     parts.push(g);
   }
-  const merged = mergeGeometries(parts, false);
+  const merged = addCanopyAmbientOcclusion(mergeGeometries(parts, false));
   parts.forEach((p) => p.dispose());
   return merged;
 }
@@ -291,9 +302,7 @@ function isClearOfPitAndTargets(
 ): boolean {
   const r = Math.hypot(x, z);
   if (r < minPitRadius) return false;
-  // Keep South crew entry track clear
   if (z > 0 && z < 19 && Math.abs(x) < 1.65) return false;
-  // Keep sightline to red-white aiming stakes (-4.8,-6.5) and (-9.6,-13.0) clear for tall trees/bushes
   if (!allowAimCorridor && z < 0 && z > -26 && x < 0 && x > -16) {
     const distToLine = Math.abs(-13 * x + 9.6 * z) / Math.hypot(13, 9.6);
     if (distToLine < 3.6) return false;
@@ -307,8 +316,8 @@ function isClearOfPitAndTargets(
 }
 
 /**
- * Builds instanced wind-animated steppe grass, wild stalks, composite pines,
- * broadleaf windbreak oaks/poplars, undergrowth shrubs, and weathered boulders.
+ * Builds instanced steppe grass with directional traveling wind-gust waves,
+ * wild stalks, composite pines, broadleaf oaks, undergrowth shrubs, and boulders.
  */
 export function createVegetationSystem(
   barkTex: THREE.CanvasTexture,
@@ -327,13 +336,13 @@ export function createVegetationSystem(
     uWindStrength: { value: 0.45 },
   };
 
-  // 1. Lush Wind-Animated Steppe Grass Tufts (8,800 instanced 9-blade clumps)
+  // 1. Lush Wind-Wave Animated Steppe Grass Tufts (9,200 instanced 9-blade clumps)
   const grassGeo = buildGrassTuftGeometry();
   const grassMat = new THREE.MeshStandardMaterial({
     color: 0xffffff,
     vertexColors: true,
-    roughness: 0.82,
-    metalness: 0.02,
+    roughness: 0.96,
+    metalness: 0.0,
     side: THREE.DoubleSide,
   });
   grassMat.onBeforeCompile = (shader) => {
@@ -353,17 +362,20 @@ export function createVegetationSystem(
       .replace(
         '#include <begin_vertex>',
         `#include <begin_vertex>
-         float instPhase = instanceMatrix[3][0] * 0.43 + instanceMatrix[3][2] * 0.37;
-         float bendFactor = clamp(position.y * 1.9, 0.0, 1.0);
-         float gust = sin(uTime * 2.2 + instPhase) * 0.55 + sin(uTime * 4.1 + instPhase * 1.7) * 0.25 + 0.35;
-         float sway = bendFactor * bendFactor * uWindStrength * gust;
-         transformed.x += uWindX * sway * 0.16;
-         transformed.z += uWindZ * sway * 0.16;
-         transformed.y -= abs(sway) * 0.03;`
+         vec2 worldXZ = vec2(instanceMatrix[3][0], instanceMatrix[3][2]);
+         float waveTravel = dot(worldXZ, vec2(uWindX, uWindZ)) * 0.14;
+         float instPhase = worldXZ.x * 0.41 + worldXZ.y * 0.35;
+         float bendFactor = clamp(position.y * 1.85, 0.0, 1.0);
+         float macroGust = sin(uTime * 1.85 - waveTravel) * 0.55 + 0.45;
+         float microFlutter = sin(uTime * 4.4 + instPhase) * 0.24;
+         float sway = bendFactor * bendFactor * uWindStrength * (macroGust + microFlutter);
+         transformed.x += uWindX * sway * 0.18;
+         transformed.z += uWindZ * sway * 0.18;
+         transformed.y -= abs(sway) * 0.035;`
       );
   };
 
-  const grassCount = 8800;
+  const grassCount = 9200;
   const grassMesh = new THREE.InstancedMesh(grassGeo, grassMat, grassCount);
   grassMesh.receiveShadow = true;
   grassMesh.castShadow = false;
@@ -373,19 +385,18 @@ export function createVegetationSystem(
   const col = new THREE.Color();
 
   let gi = 0;
-  // A) Lush meadow & outer berm grass around firing position (7,200 clumps)
-  while (gi < 7200) {
+  while (gi < 7600) {
     const a = randGrass() * Math.PI * 2;
-    const isBermEdge = gi < 1800;
+    const isBermEdge = gi < 1900;
     const r = isBermEdge
-      ? 4.65 + randGrass() * 7.5
-      : 7.5 + Math.pow(randGrass(), 0.72) * 82;
+      ? 4.65 + randGrass() * 7.8
+      : 7.5 + Math.pow(randGrass(), 0.72) * 86;
     const x = Math.cos(a) * r;
     const z = Math.sin(a) * r;
     if (!isClearOfPitAndTargets(x, z, 4.65, targets, true)) continue;
 
     const y = terrainOrBermOuterY(x, z) - 0.03;
-    const s = 0.85 + randGrass() * 0.9;
+    const s = 0.85 + randGrass() * 0.92;
     dummy.position.set(x, y, z);
     dummy.rotation.set((randGrass() - 0.5) * 0.12, randGrass() * Math.PI * 2, (randGrass() - 0.5) * 0.12);
     dummy.scale.set(s * (0.88 + randGrass() * 0.38), s * (0.82 + randGrass() * 0.55), s * (0.88 + randGrass() * 0.38));
@@ -393,12 +404,11 @@ export function createVegetationSystem(
     grassMesh.setMatrixAt(gi, dummy.matrix);
 
     const dryShift = randGrass();
-    col.setHSL(0.22 + (dryShift - 0.45) * 0.08, 0.36 + randGrass() * 0.14, 0.28 + randGrass() * 0.14);
+    col.setHSL(0.20 + (dryShift - 0.45) * 0.09, 0.34 + randGrass() * 0.16, 0.19 + randGrass() * 0.11);
     grassMesh.setColorAt(gi, col);
     gi++;
   }
 
-  // B) Grass clusters surrounding the 4 tactical targets (1,600 clumps)
   while (gi < grassCount) {
     const target = targets[gi % targets.length];
     const a = randGrass() * Math.PI * 2;
@@ -412,46 +422,46 @@ export function createVegetationSystem(
     dummy.scale.set(s, s * (0.85 + randGrass() * 0.5), s);
     dummy.updateMatrix();
     grassMesh.setMatrixAt(gi, dummy.matrix);
-    col.setHSL(0.21 + (randGrass() - 0.5) * 0.08, 0.34, 0.27 + randGrass() * 0.13);
+    col.setHSL(0.19 + (randGrass() - 0.5) * 0.08, 0.32 + randGrass() * 0.14, 0.19 + randGrass() * 0.11);
     grassMesh.setColorAt(gi, col);
     gi++;
   }
   grassMesh.computeBoundingSphere();
   group.add(grassMesh);
 
-  // 2. Tall Dry Steppe Stalks & Wild Reeds (680 clusters)
+  // 2. Tall Dry Steppe Stalks & Wild Reeds (720 clusters)
   const stalkGeo = buildDryStalkClusterGeometry();
   const stalkMat = new THREE.MeshStandardMaterial({
-    color: 0xb09f68,
-    roughness: 0.9,
+    color: 0xb6a46c,
+    roughness: 0.88,
     metalness: 0.01,
   });
   stalkMat.onBeforeCompile = grassMat.onBeforeCompile;
-  const stalkCount = 680;
+  const stalkCount = 720;
   const stalkMesh = new THREE.InstancedMesh(stalkGeo, stalkMat, stalkCount);
   stalkMesh.receiveShadow = true;
 
   const randStalk = createRng(4112);
   let si = 0;
   while (si < stalkCount) {
-    const nearPos = si < 520;
+    const nearPos = si < 550;
     const t = targets[si % targets.length];
     const cx = nearPos ? 0 : t.position.x;
     const cz = nearPos ? 0 : t.position.z;
-    const r = (nearPos ? 4.9 : 6.2) + Math.pow(randStalk(), 0.8) * (nearPos ? 62 : 46);
+    const r = (nearPos ? 4.9 : 6.2) + Math.pow(randStalk(), 0.8) * (nearPos ? 64 : 46);
     const a = randStalk() * Math.PI * 2;
     const x = cx + Math.cos(a) * r;
     const z = cz + Math.sin(a) * r;
     if (nearPos && !isClearOfPitAndTargets(x, z, 4.9, targets, true)) continue;
 
     const y = (nearPos ? terrainOrBermOuterY(x, z) : groundHeightAt(x, z)) - 0.04;
-    const s = 0.88 + randStalk() * 0.78;
+    const s = 0.88 + randStalk() * 0.8;
     dummy.position.set(x, y, z);
     dummy.rotation.set(0, randStalk() * Math.PI * 2, 0);
     dummy.scale.set(s, s * (0.8 + randStalk() * 0.45), s);
     dummy.updateMatrix();
     stalkMesh.setMatrixAt(si, dummy.matrix);
-    col.setHSL(0.11 + randStalk() * 0.04, 0.28 + randStalk() * 0.12, 0.42 + randStalk() * 0.14);
+    col.setHSL(0.11 + randStalk() * 0.04, 0.28 + randStalk() * 0.12, 0.44 + randStalk() * 0.14);
     stalkMesh.setColorAt(si, col);
     si++;
   }
@@ -471,25 +481,34 @@ export function createVegetationSystem(
   const pineCanopyMat = new THREE.MeshStandardMaterial({
     color: 0xffffff,
     map: pineNeedleTex,
-    roughness: 0.88,
-    metalness: 0.01,
+    bumpMap: pineNeedleTex,
+    bumpScale: 0.14,
+    vertexColors: true,
+    roughness: 0.92,
+    metalness: 0.0,
   });
 
   const oakCanopyMat = new THREE.MeshStandardMaterial({
     color: 0xffffff,
     map: foliageTex,
-    roughness: 0.84,
-    metalness: 0.02,
+    bumpMap: foliageTex,
+    bumpScale: 0.14,
+    vertexColors: true,
+    roughness: 0.90,
+    metalness: 0.0,
   });
 
   const bushMat = new THREE.MeshStandardMaterial({
     color: 0xffffff,
     map: foliageTex,
-    roughness: 0.9,
-    metalness: 0.01,
+    bumpMap: foliageTex,
+    bumpScale: 0.10,
+    vertexColors: true,
+    roughness: 0.94,
+    metalness: 0.0,
   });
 
-  // 3. Composite Multi-Part Scots Pines (280 trees: windbreak belts + hillside groves)
+  // 3. Composite Multi-Part Scots Pines (280 trees)
   const pineTrunkGeo = buildPineTrunkGeometry();
   const pineCrownGeo = buildPineCrownGeometry();
   const pineCount = 280;
@@ -506,26 +525,22 @@ export function createVegetationSystem(
     let x = 0;
     let z = 0;
     if (pi < 56) {
-      // Visible perimeter grove & left-flank / rear-ridge treeline around firing position (r = 25..120m)
       const a = randPine() * Math.PI * 2;
       const r = 25 + randPine() * 92;
       x = Math.cos(a) * r;
       z = Math.sin(a) * r;
     } else if (pi < 120) {
-      // Windbreak hedgerow belts framing the valley flanks
       const beltSide = pi % 2 === 0 ? -1 : 1;
       const along = -650 + randPine() * 780;
       x = beltSide * (48 + Math.sin(along * 0.008) * 18) + (randPine() - 0.5) * 16;
       z = along;
     } else if (pi < 175) {
-      // Groves flanking the 4 tactical targets (visible in UAV drone viewport)
       const tgt = targets[pi % targets.length];
       const a = randPine() * Math.PI * 2;
       const r = 18 + randPine() * 78;
       x = tgt.position.x + Math.cos(a) * r;
       z = tgt.position.z + Math.sin(a) * r;
     } else {
-      // Distant steppe horizon tree belts
       x = (randPine() - 0.5) * 3200;
       z = -2800 + randPine() * 3200;
     }
@@ -540,7 +555,7 @@ export function createVegetationSystem(
 
     pineTrunks.setMatrixAt(pi, dummy.matrix);
     pineCrowns.setMatrixAt(pi, dummy.matrix);
-    col.setHSL(0.26 + (randPine() - 0.5) * 0.05, 0.32 + randPine() * 0.12, 0.34 + randPine() * 0.12);
+    col.setHSL(0.25 + (randPine() - 0.5) * 0.04, 0.28 + randPine() * 0.10, 0.30 + randPine() * 0.10);
     pineCrowns.setColorAt(pi, col);
     pi++;
   }
@@ -548,7 +563,7 @@ export function createVegetationSystem(
   pineCrowns.computeBoundingSphere();
   group.add(pineTrunks, pineCrowns);
 
-  // 4. Composite Multi-Part Broadleaf Steppe Oaks / Hedgerow Trees (190 trees)
+  // 4. Composite Multi-Part Broadleaf Steppe Oaks (190 trees)
   const oakTrunkGeo = buildOakTrunkGeometry();
   const oakCrownGeo = buildOakCrownGeometry();
   const oakCount = 190;
@@ -565,13 +580,11 @@ export function createVegetationSystem(
     let x = 0;
     let z = 0;
     if (oi < 46) {
-      // Framing windbreak around firing position (r = 28..135m)
       const a = randOak() * Math.PI * 2;
       const r = 28 + randOak() * 105;
       x = Math.cos(a) * r;
       z = Math.sin(a) * r;
     } else if (oi < 105) {
-      // Field windbreak belts (лісосмуги) running NW-NE across ridges
       const beltSide = oi % 2 === 0 ? -1 : 1;
       const along = -550 + randOak() * 680;
       x = beltSide * (56 + Math.sin(along * 0.008) * 18) + (randOak() - 0.5) * 18;
@@ -599,9 +612,9 @@ export function createVegetationSystem(
     oakCrowns.setMatrixAt(oi, dummy.matrix);
     const seasonal = randOak();
     col.setHSL(
-      seasonal > 0.78 ? 0.14 + randOak() * 0.04 : 0.23 + (randOak() - 0.5) * 0.05,
-      0.32 + randOak() * 0.12,
-      0.34 + randOak() * 0.14
+      seasonal > 0.75 ? 0.12 + randOak() * 0.04 : 0.22 + (randOak() - 0.5) * 0.05,
+      0.28 + randOak() * 0.10,
+      0.30 + randOak() * 0.12
     );
     oakCrowns.setColorAt(oi, col);
     oi++;
@@ -638,7 +651,7 @@ export function createVegetationSystem(
     dummy.updateMatrix();
     bushes.setMatrixAt(bi, dummy.matrix);
 
-    col.setHSL(0.22 + (randBush() - 0.5) * 0.07, 0.3 + randBush() * 0.12, 0.32 + randBush() * 0.14);
+    col.setHSL(0.21 + (randBush() - 0.5) * 0.06, 0.26 + randBush() * 0.10, 0.28 + randBush() * 0.12);
     bushes.setColorAt(bi, col);
     bi++;
   }
@@ -677,8 +690,8 @@ export function createVegetationSystem(
     dummy.scale.set(s * (0.8 + randRock() * 0.6), s * (0.5 + randRock() * 0.45), s * (0.8 + randRock() * 0.6));
     dummy.updateMatrix();
     rocks.setMatrixAt(ri, dummy.matrix);
-    const tone = 0.24 + randRock() * 0.14;
-    col.setRGB(tone * 1.0, tone * 1.02, tone * 0.94);
+    const tone = 0.075 + randRock() * 0.065;
+    col.setRGB(tone * 1.04, tone * 1.0, tone * 0.90);
     rocks.setColorAt(ri, col);
     ri++;
   }
